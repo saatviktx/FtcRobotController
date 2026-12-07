@@ -1,4 +1,4 @@
-package org.firstinspires.ftc.teamcode;
+package org.firstinspires.ftc.teamcode.Autonomous;
 
 import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
@@ -11,28 +11,21 @@ import org.firstinspires.ftc.robotcore.external.navigation.AxesOrder;
 import org.firstinspires.ftc.robotcore.external.navigation.AxesReference;
 import org.firstinspires.ftc.robotcore.external.navigation.Orientation;
 
-@Autonomous(name = "MainAuton")
-public class MainAuton extends LinearOpMode {
+@Autonomous(name = "A_Chill")
+public class A_Chill extends LinearOpMode {
 
-    // 0 = backleft, 1 = backright, 2 = frontleft, 3 = frontright
     private DcMotor[] motors = new DcMotor[4];
-
-    // ===== IMU & LOCALIZATION =====
     private BNO055IMU imu;
 
-    // Constantly updated X, Y coordinates (in inches)
     private volatile double currentX = 0.0;
     private volatile double currentY = 0.0;
     private volatile double currentHeading = 0.0;
 
-    // Localizer Thread
     private Thread localizerThread;
     private volatile boolean isTracking = false;
 
-    // Previous encoder values
     private int lastFL = 0, lastFR = 0, lastBL = 0, lastBR = 0;
 
-    // ===== ENCODER CONSTANTS =====
     private static final double COUNTS_PER_MOTOR_REV = 537.7;
     private static final double DRIVE_GEAR_REDUCTION  = 1.0;
     private static final double WHEEL_DIAMETER_INCHES = 3.78;
@@ -40,16 +33,16 @@ public class MainAuton extends LinearOpMode {
             (COUNTS_PER_MOTOR_REV * DRIVE_GEAR_REDUCTION)
                     / (WHEEL_DIAMETER_INCHES * Math.PI);
 
-    // ===== DRIVE SPEEDS =====
     private static final double SPEED_TRAVEL = 0.3;
     private static final double SPEED_TURN   = 0.3;
     private static final double SPEED_PARK   = 0.2;
 
-    private static final long DRIVE_TIMEOUT_MS = 6000;
+    // REDUCED from 6000ms to 2500ms to save time in a 30s match
+    private static final long DRIVE_TIMEOUT_MS = 2500;
+    private static final long TURN_TIMEOUT_MS = 2500;
 
     @Override
     public void runOpMode() {
-        // ===== HARDWARE MAPPING =====
         motors[0] = hardwareMap.get(DcMotor.class, "backleft");
         motors[1] = hardwareMap.get(DcMotor.class, "backright");
         motors[2] = hardwareMap.get(DcMotor.class, "frontleft");
@@ -63,7 +56,6 @@ public class MainAuton extends LinearOpMode {
             m.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
         }
 
-        // ===== IMU SETUP =====
         BNO055IMU.Parameters parameters = new BNO055IMU.Parameters();
         parameters.mode = BNO055IMU.SensorMode.IMU;
         parameters.angleUnit = BNO055IMU.AngleUnit.DEGREES;
@@ -80,9 +72,9 @@ public class MainAuton extends LinearOpMode {
         waitForStart();
 
         if (opModeIsActive()) {
-            startDriveEncoderLocalizer(); // Start background tracking
+            startDriveEncoderLocalizer();
 
-            sleep(2000); // Collision guard
+            sleep(2000); // Startup collision guard
 
             // 1. MOVE TO FIRST SHOOTING POSITION
             driveY(24, SPEED_TRAVEL);
@@ -109,32 +101,24 @@ public class MainAuton extends LinearOpMode {
             driveX(-12, SPEED_PARK);
             finalParkAction();
 
-            isTracking = false; // Stop tracking
+            isTracking = false;
         }
     }
 
-    // ============================================================
-    //  PLACEHOLDERS
-    // ============================================================
     private void turretAimAndShootTipOne() { /* PLACEHOLDER */ }
     private void runIntake() { /* PLACEHOLDER */ }
     private void turretAimAndShootTipTwo() { /* PLACEHOLDER */ }
     private void finalParkAction() { /* PLACEHOLDER */ }
 
-    // ============================================================
-    //  DRIVE ENCODER LOCALIZER
-    // ============================================================
     private void startDriveEncoderLocalizer() {
         isTracking = true;
         localizerThread = new Thread(() -> {
             while (isTracking && opModeIsActive()) {
-                // 1. Read Encoders
                 int fl = motors[2].getCurrentPosition();
                 int fr = motors[3].getCurrentPosition();
                 int bl = motors[0].getCurrentPosition();
                 int br = motors[1].getCurrentPosition();
 
-                // 2. Calculate Delta (change since last loop)
                 double dFL = (fl - lastFL) / COUNTS_PER_INCH;
                 double dFR = (fr - lastFR) / COUNTS_PER_INCH;
                 double dBL = (bl - lastBL) / COUNTS_PER_INCH;
@@ -142,25 +126,21 @@ public class MainAuton extends LinearOpMode {
 
                 lastFL = fl; lastFR = fr; lastBL = bl; lastBR = br;
 
-                // 3. Mecanum Math (Robot Local Space)
                 double deltaForward = (dFL + dFR + dBL + dBR) / 4.0;
                 double deltaStrafe  = (dFL - dFR + dBR - dBL) / 4.0;
 
-                // 4. Get Heading
                 currentHeading = getIMUHeading();
                 double headingRad = Math.toRadians(currentHeading);
 
-                // 5. Convert to Field Space
                 currentX += deltaForward * -Math.sin(headingRad) + deltaStrafe * Math.cos(headingRad);
                 currentY += deltaForward * Math.cos(headingRad)  + deltaStrafe * Math.sin(headingRad);
 
-                // 6. Telemetry
                 telemetry.addData("X (in)", "%.2f", currentX);
                 telemetry.addData("Y (in)", "%.2f", currentY);
                 telemetry.addData("Heading", "%.1f", currentHeading);
                 telemetry.update();
 
-                sleep(20); // ~50Hz
+                sleep(20);
             }
         });
         localizerThread.start();
@@ -171,9 +151,6 @@ public class MainAuton extends LinearOpMode {
         return angles.firstAngle;
     }
 
-    // ============================================================
-    //  IMU TURN & MOVEMENT CORE
-    // ============================================================
     private void turnIMU(double targetDegrees, double power) {
         double startAngle = getIMUHeading();
         double targetAngle = startAngle + targetDegrees;
@@ -190,11 +167,16 @@ public class MainAuton extends LinearOpMode {
         motors[1].setPower(rightPower);
         motors[3].setPower(rightPower);
 
+        long startTime = System.currentTimeMillis(); // NEW: Timeout tracker
+
         while (opModeIsActive()) {
             double error = targetAngle - getIMUHeading();
             if (error > 180) error -= 360;
             if (error < -180) error += 360;
+
             if (Math.abs(error) < 1.0) break;
+            if (System.currentTimeMillis() - startTime > TURN_TIMEOUT_MS) break; // NEW: Timeout breaker
+
             idle();
         }
 
