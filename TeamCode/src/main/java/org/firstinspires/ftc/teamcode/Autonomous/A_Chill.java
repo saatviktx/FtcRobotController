@@ -2,8 +2,8 @@ package org.firstinspires.ftc.teamcode.Autonomous;
 
 import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
-import com.qualcomm.robotcore.hardware.DcMotor;
-import com.qualcomm.robotcore.hardware.DcMotorSimple;
+
+import com.qualcomm.robotcore.hardware.DcMotorEx;
 
 import com.qualcomm.hardware.bosch.BNO055IMU;
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
@@ -14,7 +14,7 @@ import org.firstinspires.ftc.robotcore.external.navigation.Orientation;
 @Autonomous(name = "A_Chill")
 public class A_Chill extends LinearOpMode {
 
-    private DcMotor[] motors = new DcMotor[4];
+    private DcMotorEx[] motors = new DcMotorEx[4];
     private BNO055IMU imu;
 
     private volatile double currentX = 0.0;
@@ -43,17 +43,17 @@ public class A_Chill extends LinearOpMode {
 
     @Override
     public void runOpMode() {
-        motors[0] = hardwareMap.get(DcMotor.class, "backleft");
-        motors[1] = hardwareMap.get(DcMotor.class, "backright");
-        motors[2] = hardwareMap.get(DcMotor.class, "frontleft");
-        motors[3] = hardwareMap.get(DcMotor.class, "frontright");
+        motors[0] = hardwareMap.get(DcMotorEx.class, "backleft");
+        motors[1] = hardwareMap.get(DcMotorEx.class, "backright");
+        motors[2] = hardwareMap.get(DcMotorEx.class, "frontleft");
+        motors[3] = hardwareMap.get(DcMotorEx.class, "frontright");
 
-        motors[0].setDirection(DcMotorSimple.Direction.REVERSE);
-        motors[2].setDirection(DcMotorSimple.Direction.REVERSE);
+        motors[0].setDirection(DcMotorEx.Direction.REVERSE);
+        motors[2].setDirection(DcMotorEx.Direction.REVERSE);
 
-        for (DcMotor m : motors) {
-            m.setMode(DcMotor.RunMode.STOP_AND_RESET_ENCODER);
-            m.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
+        for (DcMotorEx m : motors) {
+            m.setMode(DcMotorEx.RunMode.STOP_AND_RESET_ENCODER);
+            m.setMode(DcMotorEx.RunMode.RUN_USING_ENCODER);
         }
 
         BNO055IMU.Parameters parameters = new BNO055IMU.Parameters();
@@ -157,7 +157,7 @@ public class A_Chill extends LinearOpMode {
         while (targetAngle > 180) targetAngle -= 360;
         while (targetAngle <= -180) targetAngle += 360;
 
-        for (DcMotor m : motors) m.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+        for (DcMotorEx m : motors) m.setMode(DcMotorEx.RunMode.RUN_WITHOUT_ENCODER);
 
         double leftPower = (targetDegrees > 0) ? -power : power;
         double rightPower = (targetDegrees > 0) ? power : -power;
@@ -167,7 +167,7 @@ public class A_Chill extends LinearOpMode {
         motors[1].setPower(rightPower);
         motors[3].setPower(rightPower);
 
-        long startTime = System.currentTimeMillis(); // NEW: Timeout tracker
+        long startTime = System.currentTimeMillis();
 
         while (opModeIsActive()) {
             double error = targetAngle - getIMUHeading();
@@ -175,14 +175,14 @@ public class A_Chill extends LinearOpMode {
             if (error < -180) error += 360;
 
             if (Math.abs(error) < 1.0) break;
-            if (System.currentTimeMillis() - startTime > TURN_TIMEOUT_MS) break; // NEW: Timeout breaker
+            if (System.currentTimeMillis() - startTime > TURN_TIMEOUT_MS) break;
 
             idle();
         }
 
-        for (DcMotor m : motors) {
+        for (DcMotorEx m : motors) {
             m.setPower(0);
-            m.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
+            m.setMode(DcMotorEx.RunMode.RUN_USING_ENCODER);
         }
     }
 
@@ -204,8 +204,8 @@ public class A_Chill extends LinearOpMode {
         motors[2].setTargetPosition(motors[2].getCurrentPosition() + d2);
         motors[3].setTargetPosition(motors[3].getCurrentPosition() + d3);
 
-        for (DcMotor m : motors) {
-            m.setMode(DcMotor.RunMode.RUN_TO_POSITION);
+        for (DcMotorEx m : motors) {
+            m.setMode(DcMotorEx.RunMode.RUN_TO_POSITION);
             m.setPower(power);
         }
     }
@@ -216,14 +216,14 @@ public class A_Chill extends LinearOpMode {
             if (System.currentTimeMillis() - start > DRIVE_TIMEOUT_MS) break;
             idle();
         }
-        for (DcMotor m : motors) {
+        for (DcMotorEx m : motors) {
             m.setPower(0);
-            m.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
+            m.setMode(DcMotorEx.RunMode.RUN_USING_ENCODER);
         }
     }
 
     private boolean anyMotorBusy() {
-        for (DcMotor m : motors) {
+        for (DcMotorEx m : motors) {
             if (m.isBusy()) return true;
         }
         return false;
