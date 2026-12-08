@@ -8,7 +8,7 @@ import com.qualcomm.robotcore.hardware.IMU;
 
 
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
-import org.firstinspires.ftc.teamcode.Mechanisms.Intake;
+import org.firstinspires.ftc.teamcode.Mechanisms.B_Intake;
 
 
 @TeleOp(name = "T_Control")
@@ -18,7 +18,7 @@ public class T_Control extends LinearOpMode {
     private IMU imu;
 
     // Use this to fix non-static error and incorporate intake mechanism
-    private Intake intake = new Intake();
+    private B_Intake intake = new B_Intake();
 
     // Toggle this to false if you have a standard 4-wheel Tank/Skid-Steer drivetrain
     static final boolean IS_MECANUM = true;
