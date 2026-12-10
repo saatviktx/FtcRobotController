@@ -1,9 +1,11 @@
 package org.firstinspires.ftc.teamcode.Mechanisms;
 
+import com.qualcomm.robotcore.eventloop.opmode.Disabled;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.HardwareMap;
 import com.qualcomm.robotcore.util.Range;
 
+ @Disabled
 public class Shooter {
     private final DcMotor flywheelMotor;
     private double targetPower = 0.0;
