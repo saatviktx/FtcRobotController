@@ -1,6 +1,7 @@
 package org.firstinspires.ftc.teamcode.Mechanisms;
 
 import com.qualcomm.robotcore.hardware.DcMotor;
+import com.qualcomm.robotcore.hardware.Gamepad;
 import com.qualcomm.robotcore.hardware.HardwareMap;
 import com.qualcomm.robotcore.util.Range;
 
@@ -32,6 +33,23 @@ public class B_Transfer {
 
     public void stop() {
         setPower(0.0);
+    }
+
+    /**
+     * Feeds forward while the B button is held; stops when released.
+     */
+    public void updateWithBButton(Gamepad gamepad, double feedSpeed) {
+        // ADDED: Null guard so gamepad.b is never read on a null Gamepad
+        if (gamepad == null) {
+            stop();
+            return;
+        }
+
+        if (gamepad.b) {
+            feed(feedSpeed);
+        } else {
+            stop();
+        }
     }
 
     public double getCurrentPower() {
