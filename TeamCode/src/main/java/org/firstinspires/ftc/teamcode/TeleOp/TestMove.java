@@ -97,26 +97,31 @@ public class TestMove extends LinearOpMode {
 
                 double speedMultiplier = 1.0;
 
-                double y  = scaledDeadzone(-gamepad1.left_stick_y);
-                double x  = scaledDeadzone(gamepad1.left_stick_x);
-                double rx = scaledDeadzone(gamepad1.right_stick_x);
+                // Both joysticks forward = +forward, both backward = -forward
+                double leftForward  = scaledDeadzone(-gamepad1.left_stick_y);
+                double rightForward = scaledDeadzone(-gamepad1.right_stick_y);
+                double forward = clamp((leftForward + rightForward) * 0.5, -1.0, 1.0);
+
+                // Left stick forward + right stick backward = turn left (+rotate)
+                // Right stick forward + left stick backward = turn right (-rotate)
+                double rotate = clamp((leftForward - rightForward) * 0.5, -1.0, 1.0);
+
+                // Right bumper = strafe right (+1.0), Left bumper = strafe left (-1.0)
+                double strafe = 0.0;
+                if (gamepad1.right_bumper && !gamepad1.left_bumper) {
+                    strafe = 1.0;
+                } else if (gamepad1.left_bumper && !gamepad1.right_bumper) {
+                    strafe = -1.0;
+                }
 
                 if (IS_MECANUM) {
-                    double botHeading = imu.getRobotYawPitchRollAngles().getYaw(AngleUnit.RADIANS);
-                    double cosA = Math.cos(botHeading);
-                    double sinA = Math.sin(botHeading);
-
-                    // Field-to-robot frame rotation for CCW-positive yaw
-                    double robotX = x * cosA + y * sinA;
-                    double robotY = -x * sinA + y * cosA;
-
-                    mecanumDrive(robotY * speedMultiplier, robotX * speedMultiplier, rx * speedMultiplier, maxStep);
+                    mecanumDrive(forward * speedMultiplier, strafe * speedMultiplier, rotate * speedMultiplier, maxStep);
                 } else {
-                    double denom = Math.max(Math.abs(y) + Math.abs(rx), 1.0);
-                    double targetFl = clamp(((y + rx) / denom) * speedMultiplier, -1.0, 1.0);
-                    double targetBl = clamp(((y + rx) / denom) * speedMultiplier, -1.0, 1.0);
-                    double targetFr = clamp(((y - rx) / denom) * speedMultiplier, -1.0, 1.0);
-                    double targetBr = clamp(((y - rx) / denom) * speedMultiplier, -1.0, 1.0);
+                    double denom = Math.max(Math.abs(forward) + Math.abs(rotate), 1.0);
+                    double targetFl = clamp(((forward + rotate) / denom) * speedMultiplier, -1.0, 1.0);
+                    double targetBl = clamp(((forward + rotate) / denom) * speedMultiplier, -1.0, 1.0);
+                    double targetFr = clamp(((forward - rotate) / denom) * speedMultiplier, -1.0, 1.0);
+                    double targetBr = clamp(((forward - rotate) / denom) * speedMultiplier, -1.0, 1.0);
 
                     currentFlPower = slewTowards(currentFlPower, targetFl, maxStep);
                     currentBlPower = slewTowards(currentBlPower, targetBl, maxStep);
