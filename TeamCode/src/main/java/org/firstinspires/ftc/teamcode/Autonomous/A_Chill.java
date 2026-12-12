@@ -4,6 +4,7 @@ import com.qualcomm.hardware.bosch.BNO055IMU;
 import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.hardware.DcMotor;
+import com.qualcomm.robotcore.hardware.VoltageSensor;
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.AxesOrder;
 import org.firstinspires.ftc.robotcore.external.navigation.AxesReference;
@@ -25,12 +26,16 @@ public class A_Chill extends LinearOpMode {
     private static final double TEST_TURN_SPEED = 0.6;
     private static final double TEST_SHOOTER_POWER = 0.7; // Partial power, not 1.0 max
 
+    private static final double LOW_VOLTAGE_THRESHOLD = 8.5;
+
     private static final long DRIVE_TIMEOUT_MS = 2500;
     private static final long TURN_TIMEOUT_MS = 2500;
 
     private DcMotor backleft, backright, frontleft, frontright;
     private BNO055IMU imu;
     private Turret turret;
+
+    private VoltageSensor batterySensor;
 
     @Override
     public void runOpMode() {
@@ -58,27 +63,52 @@ public class A_Chill extends LinearOpMode {
         imu = hardwareMap.get(BNO055IMU.class, "imu");
         imu.initialize(params);
 
+        // Safely grab built-in hub voltage sensor if present
+        if (hardwareMap.voltageSensor.iterator().hasNext()) {
+            batterySensor = hardwareMap.voltageSensor.iterator().next();
+        }
+
         telemetry.addLine("A_Chill Ready (Test Speeds)");
         telemetry.update();
         waitForStart();
 
         if (opModeIsActive()) {
+            double currentVoltage = getBatteryVoltage();
+            boolean lowVoltage = isLowVoltage(currentVoltage);
+
+            double driveSpeed = lowVoltage ? 0.3 : TEST_DRIVE_SPEED;
+            double strafeSpeed = lowVoltage ? 0.3 : TEST_STRAFE_SPEED;
+            double turnSpeed = lowVoltage ? 0.3 : TEST_TURN_SPEED;
+            double shooterPower = lowVoltage ? 0.45 : TEST_SHOOTER_POWER;
+
+            telemetry.addData("Battery Voltage", "%.2f V", currentVoltage);
+            telemetry.addData("Low Voltage Mode", lowVoltage);
+            telemetry.update();
+
             // 1. Move out and strafe toward first shooting spot
-            driveInches(18, TEST_DRIVE_SPEED, DRIVE_TIMEOUT_MS);
-            strafeInches(-18, TEST_STRAFE_SPEED, DRIVE_TIMEOUT_MS);
+            driveInches(18, driveSpeed, DRIVE_TIMEOUT_MS);
+            strafeInches(-18, strafeSpeed, DRIVE_TIMEOUT_MS);
 
             // 2. Turn/aim and fire partial-speed test shot
-            turnDegrees(30, TEST_TURN_SPEED, TURN_TIMEOUT_MS);
-            shootPartialSpeed(TEST_SHOOTER_POWER, 700);
+            turnDegrees(30, turnSpeed, TURN_TIMEOUT_MS);
+            shootPartialSpeed(shooterPower, 700);
 
             // 3. Shift for second shot and fire at partial speed
-            strafeInches(-16, TEST_STRAFE_SPEED, DRIVE_TIMEOUT_MS);
-            shootPartialSpeed(TEST_SHOOTER_POWER, 700);
+            strafeInches(-16, strafeSpeed, DRIVE_TIMEOUT_MS);
+            shootPartialSpeed(shooterPower, 700);
 
             // 4. Move toward park zone
-            driveInches(-12, TEST_DRIVE_SPEED, DRIVE_TIMEOUT_MS);
-            strafeInches(-12, TEST_STRAFE_SPEED, DRIVE_TIMEOUT_MS);
+            driveInches(-12, driveSpeed, DRIVE_TIMEOUT_MS);
+            strafeInches(-12, strafeSpeed, DRIVE_TIMEOUT_MS);
         }
+    }
+
+    private double getBatteryVoltage() {
+        return (batterySensor != null) ? batterySensor.getVoltage() : -1.0;
+    }
+
+    private boolean isLowVoltage(double voltage) {
+        return voltage > 0.5 && voltage < LOW_VOLTAGE_THRESHOLD;
     }
 
     private void driveInches(double inches, double power, long timeoutMs) {
