@@ -34,7 +34,6 @@ public class A_Chill extends LinearOpMode {
     private DcMotor backleft, backright, frontleft, frontright;
     private BNO055IMU imu;
     private Turret turret;
-
     private VoltageSensor batterySensor;
 
     @Override
@@ -73,42 +72,49 @@ public class A_Chill extends LinearOpMode {
         waitForStart();
 
         if (opModeIsActive()) {
-            double currentVoltage = getBatteryVoltage();
-            boolean lowVoltage = isLowVoltage(currentVoltage);
-
-            double driveSpeed = lowVoltage ? 0.3 : TEST_DRIVE_SPEED;
-            double strafeSpeed = lowVoltage ? 0.3 : TEST_STRAFE_SPEED;
-            double turnSpeed = lowVoltage ? 0.3 : TEST_TURN_SPEED;
-            double shooterPower = lowVoltage ? 0.45 : TEST_SHOOTER_POWER;
-
-            telemetry.addData("Battery Voltage", "%.2f V", currentVoltage);
-            telemetry.addData("Low Voltage Mode", lowVoltage);
-            telemetry.update();
-
             // 1. Move out and strafe toward first shooting spot
-            driveInches(18, driveSpeed, DRIVE_TIMEOUT_MS);
-            strafeInches(-18, strafeSpeed, DRIVE_TIMEOUT_MS);
+            driveInches(18, activeDriveSpeed(), DRIVE_TIMEOUT_MS);
+            strafeInches(-18, activeStrafeSpeed(), DRIVE_TIMEOUT_MS);
 
             // 2. Turn/aim and fire partial-speed test shot
-            turnDegrees(30, turnSpeed, TURN_TIMEOUT_MS);
-            shootPartialSpeed(shooterPower, 700);
+            turnDegrees(30, activeTurnSpeed(), TURN_TIMEOUT_MS);
+            shootPartialSpeed(activeShooterPower(), 700);
 
             // 3. Shift for second shot and fire at partial speed
-            strafeInches(-16, strafeSpeed, DRIVE_TIMEOUT_MS);
-            shootPartialSpeed(shooterPower, 700);
+            strafeInches(-16, activeStrafeSpeed(), DRIVE_TIMEOUT_MS);
+            shootPartialSpeed(activeShooterPower(), 700);
 
             // 4. Move toward park zone
-            driveInches(-12, driveSpeed, DRIVE_TIMEOUT_MS);
-            strafeInches(-12, strafeSpeed, DRIVE_TIMEOUT_MS);
+            driveInches(-12, activeDriveSpeed(), DRIVE_TIMEOUT_MS);
+            strafeInches(-12, activeStrafeSpeed(), DRIVE_TIMEOUT_MS);
         }
+
+        stopAllDriveAndTurret();
     }
 
     private double getBatteryVoltage() {
         return (batterySensor != null) ? batterySensor.getVoltage() : -1.0;
     }
 
-    private boolean isLowVoltage(double voltage) {
-        return voltage > 0.5 && voltage < LOW_VOLTAGE_THRESHOLD;
+    private boolean isLowVoltage() {
+        double v = getBatteryVoltage();
+        return v > 0.5 && v < LOW_VOLTAGE_THRESHOLD;
+    }
+
+    private double activeDriveSpeed() {
+        return isLowVoltage() ? 0.35 : TEST_DRIVE_SPEED;
+    }
+
+    private double activeStrafeSpeed() {
+        return isLowVoltage() ? 0.35 : TEST_STRAFE_SPEED;
+    }
+
+    private double activeTurnSpeed() {
+        return isLowVoltage() ? 0.35 : TEST_TURN_SPEED;
+    }
+
+    private double activeShooterPower() {
+        return isLowVoltage() ? 0.45 : TEST_SHOOTER_POWER;
     }
 
     private void driveInches(double inches, double power, long timeoutMs) {
@@ -136,6 +142,7 @@ public class A_Chill extends LinearOpMode {
         long start = System.currentTimeMillis();
         while (opModeIsActive() && System.currentTimeMillis() - start < timeoutMs
                 && (frontleft.isBusy() || frontright.isBusy() || backleft.isBusy() || backright.isBusy())) {
+            telemetry.addData("Voltage", "%.2f V", getBatteryVoltage());
             telemetry.addData("FL / FR Pos", "%d / %d", frontleft.getCurrentPosition(), frontright.getCurrentPosition());
             telemetry.update();
             idle();
@@ -170,6 +177,7 @@ public class A_Chill extends LinearOpMode {
         while (opModeIsActive() && System.currentTimeMillis() - start < timeoutMs) {
             double error = normalizeAngle(targetAngle - getHeading());
             if (Math.abs(error) < 1.5) break;
+            telemetry.addData("Voltage", "%.2f V", getBatteryVoltage());
             telemetry.addData("Heading Error", "%.1f deg", error);
             telemetry.update();
             idle();
@@ -189,11 +197,20 @@ public class A_Chill extends LinearOpMode {
         turret.feed(shotPower);
         long start = System.currentTimeMillis();
         while (opModeIsActive() && System.currentTimeMillis() - start < spinMs) {
+            telemetry.addData("Voltage", "%.2f V", getBatteryVoltage());
             telemetry.addData("Turret Pwr / Vel", "%.2f / %.0f",
                     turret.getCurrentPower(), turret.getVelocity());
             telemetry.update();
             idle();
         }
+        turret.stop();
+    }
+
+    private void stopAllDriveAndTurret() {
+        backleft.setPower(0);
+        backright.setPower(0);
+        frontleft.setPower(0);
+        frontright.setPower(0);
         turret.stop();
     }
 
