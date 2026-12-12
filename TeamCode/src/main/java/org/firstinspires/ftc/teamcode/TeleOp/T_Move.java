@@ -1,43 +1,34 @@
 package org.firstinspires.ftc.teamcode.TeleOp;
 
-import static org.firstinspires.ftc.teamcode.TeleOp.T_Control.feedSpeed;
-
 import com.qualcomm.hardware.rev.RevHubOrientationOnRobot;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.IMU;
-import com.qualcomm.robotcore.hardware.VoltageSensor;
 import com.qualcomm.robotcore.util.ElapsedTime;
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 
-@TeleOp(name = "T_Move")
+@TeleOp(name = "Comp12026")
 public class T_Move extends LinearOpMode {
 
     private DcMotor frontleft, frontright, backleft, backright;
     private DcMotor intake, transfer, turret;
     private IMU imu;
-    private VoltageSensor batterySensor;
 
     // Toggle this to false if you have a standard 4-wheel Tank/Skid-Steer drivetrain
     static final boolean IS_MECANUM = true;
 
-    // Encoder math (Example: REV Ultraplanetary Motors)
+    // Encoder math (Example: goBILDA 312 RPM = 537.7 ticks/rev, 96mm = 3.78 in wheel)
     static final double BASE_CORE_TICKS = 28.0;
     static final double GEAR_RATIO = (68.0 / 13.0) * (84.0 / 29.0);
     static final double TICKS_PER_MOTOR_REV = BASE_CORE_TICKS * GEAR_RATIO;
     static final double WHEEL_DIAMETER_INCHES = 96.0 / 25.4;
     static final double TICKS_PER_INCH = TICKS_PER_MOTOR_REV / (WHEEL_DIAMETER_INCHES * Math.PI);
-
-    // Low-voltage threshold (set lower than 12V for your low-voltage / sag testing)
-    private static final double LOW_VOLTAGE_THRESHOLD = 8.5;
+    static final double feedSpeed = 0.8;
 
     // Slew-rate ramping (max power change per second) to prevent battery voltage drops
-    private static final double MAX_ACCEL_PER_SEC = 10.0;
-    private static final double STICK_DEADZONE = 0.05;
-    private static final double TRIGGER_DEADZONE = 0.15;
-
+    private static final double MAX_ACCEL_PER_SEC = 75.0;
     private double currentFlPower = 0.0;
     private double currentBlPower = 0.0;
     private double currentFrPower = 0.0;
@@ -54,11 +45,6 @@ public class T_Move extends LinearOpMode {
         intake   = hardwareMap.get(DcMotor.class, "intake");
         transfer = hardwareMap.get(DcMotor.class, "transfer");
         turret   = hardwareMap.get(DcMotor.class, "turret");
-
-        // Safely grab built-in hub voltage sensor if present
-        if (hardwareMap.voltageSensor.iterator().hasNext()) {
-            batterySensor = hardwareMap.voltageSensor.iterator().next();
-        }
 
         // Left side reversed so positive power moves all wheels forward
         frontleft.setDirection(DcMotorSimple.Direction.REVERSE);
@@ -104,19 +90,9 @@ public class T_Move extends LinearOpMode {
         while (opModeIsActive()) {
             double dt = Math.min(loopTimer.seconds(), 0.1);
             loopTimer.reset();
-            double maxStep = MAX_ACCEL_PER_SEC * dt;
+            double maxStep = Math.max(MAX_ACCEL_PER_SEC * dt, 0.5);
 
             double turretPower = 0.0;
-            double currentVoltage = getBatteryVoltage();
-
-            // Kept within [-1.0, 1.0] (raise toward 0.8-1.0 once voltage stability is verified)
-            double speedMultiplier = 0.6;
-            boolean lowVoltageActive = isLowVoltage(currentVoltage);
-
-            if (lowVoltageActive) {
-                speedMultiplier = 0.3;
-                telemetry.addData("Voltage Warning", "Below %.1fV!", LOW_VOLTAGE_THRESHOLD);
-            }
 
             if (gamepad1 != null) {
                 // Reset IMU forward direction anytime driver presses Back/Share
@@ -124,17 +100,20 @@ public class T_Move extends LinearOpMode {
                     imu.resetYaw();
                 }
 
+                // Kept within [-1.0, 1.0] (raise toward 0.8-1.0 once voltage stability is verified)
+                double speedMultiplier = 0.6;
+
                 double targetFl = 0.0;
                 double targetBl = 0.0;
                 double targetFr = 0.0;
                 double targetBr = 0.0;
 
-                double y  = scaledDeadzone(-gamepad1.left_stick_y, STICK_DEADZONE);
-                double x  = scaledDeadzone(gamepad1.left_stick_x, STICK_DEADZONE);
-                double rx = scaledDeadzone(gamepad1.right_stick_x, STICK_DEADZONE);
-
                 if (IS_MECANUM) {
                     // --- FIELD-CENTRIC MECANUM DRIVE (Uses Control Hub IMU) ---
+                    double y  = deadzone(-gamepad1.left_stick_y);
+                    double x  = deadzone(gamepad1.left_stick_x) * 1.1;
+                    double rx = deadzone(gamepad1.right_stick_x);
+
                     double botHeading = imu.getRobotYawPitchRollAngles().getYaw(AngleUnit.RADIANS);
                     double rotX = x * Math.cos(botHeading) - y * Math.sin(botHeading);
                     double rotY = x * Math.sin(botHeading) + y * Math.cos(botHeading);
@@ -144,13 +123,6 @@ public class T_Move extends LinearOpMode {
                     targetBl = clamp(((rotY - rotX + rx) / denominator) * speedMultiplier, -1.0, 1.0);
                     targetFr = clamp(((rotY - rotX - rx) / denominator) * speedMultiplier, -1.0, 1.0);
                     targetBr = clamp(((rotY + rotX - rx) / denominator) * speedMultiplier, -1.0, 1.0);
-                } else {
-                    // --- TANK / SKID-STEER FALLBACK ---
-                    double denominator = Math.max(Math.abs(y) + Math.abs(rx), 1.0);
-                    targetFl = clamp(((y + rx) / denominator) * speedMultiplier, -1.0, 1.0);
-                    targetBl = clamp(((y + rx) / denominator) * speedMultiplier, -1.0, 1.0);
-                    targetFr = clamp(((y - rx) / denominator) * speedMultiplier, -1.0, 1.0);
-                    targetBr = clamp(((y - rx) / denominator) * speedMultiplier, -1.0, 1.0);
                 }
 
                 currentFlPower = slewTowards(currentFlPower, targetFl, maxStep);
@@ -166,32 +138,30 @@ public class T_Move extends LinearOpMode {
                 // --- INTAKE ("intake": B = in) ---
                 double intakePower = 0.0;
                 if (gamepad1.b) {
-                    intakePower = lowVoltageActive ? 0.4 : 0.8;
+                    intakePower = 0.8;
                 }
                 intake.setPower(intakePower);
+                telemetry.addData("Intake Power", "%.2f", intakePower);
 
                 // --- TRANSFER ("transfer": A = feed) ---
                 double transferPower = 0.0;
                 if (gamepad1.a) {
-                    double maxTransfer = lowVoltageActive ? 0.35 : 0.7;
-                    transferPower = clamp(feedSpeed, -maxTransfer, maxTransfer);
+                    transferPower = clamp(feedSpeed, -1.0, 1.0);
                 }
                 transfer.setPower(transferPower);
 
-                // --- TURRET ("turret": Proportional triggers + D-pad full-speed fallback) ---
-                double maxTurret = lowVoltageActive ? 0.4 : 0.8;
-                double rightMagnitude = scaleTrigger(gamepad1.right_trigger, gamepad1.dpad_right);
-                double leftMagnitude  = scaleTrigger(gamepad1.left_trigger, gamepad1.dpad_left);
-                turretPower = clamp((rightMagnitude - leftMagnitude) * maxTurret, -maxTurret, maxTurret);
+                // --- TURRET AT MAX SPEED ("turret": Right Trigger / D-Pad Right = +1.0, Left Trigger / D-Pad Left = -1.0) ---
+                boolean rightHeld = gamepad1.right_trigger > 0.15 || gamepad1.dpad_right;
+                boolean leftHeld  = gamepad1.left_trigger > 0.15 || gamepad1.dpad_left;
+                if (rightHeld && !leftHeld) {
+                    turretPower = 1.0;
+                } else if (leftHeld && !rightHeld) {
+                    turretPower = -1.0;
+                }
                 turret.setPower(turretPower);
-
-                telemetry.addData("Intake Power", "%.2f", intakePower);
-                telemetry.addData("Transfer Power", "%.2f", transferPower);
             }
 
             telemetry.addData("Gamepad 1 Connected", gamepad1 != null);
-            telemetry.addData("Battery Voltage", "%.2f V", currentVoltage);
-            telemetry.addData("Low Voltage Mode", lowVoltageActive);
             telemetry.addData("Heading (Deg)", "%.1f", imu.getRobotYawPitchRollAngles().getYaw(AngleUnit.DEGREES));
             telemetry.addData("Turret Power", "%.2f", turretPower);
             telemetry.addData("FL Encoder", frontleft.getCurrentPosition());
@@ -202,30 +172,8 @@ public class T_Move extends LinearOpMode {
         stopAllMotors();
     }
 
-    private double scaleTrigger(double triggerValue, boolean dpadPressed) {
-        if (dpadPressed) {
-            return 1.0;
-        }
-        if (triggerValue <= TRIGGER_DEADZONE) {
-            return 0.0;
-        }
-        return clamp((triggerValue - TRIGGER_DEADZONE) / (1.0 - TRIGGER_DEADZONE), 0.0, 1.0);
-    }
-
-    private double getBatteryVoltage() {
-        return (batterySensor != null) ? batterySensor.getVoltage() : -1.0;
-    }
-
-    private boolean isLowVoltage(double voltage) {
-        return voltage > 0.5 && voltage < LOW_VOLTAGE_THRESHOLD;
-    }
-
-    private double scaledDeadzone(double input, double dz) {
-        if (Math.abs(input) <= dz) {
-            return 0.0;
-        }
-        double sign = Math.signum(input);
-        return sign * ((Math.abs(input) - dz) / (1.0 - dz));
+    private double deadzone(double v) {
+        return Math.abs(v) < 0.05 ? 0.0 : v;
     }
 
     private double clamp(double value, double min, double max) {
@@ -256,6 +204,43 @@ public class T_Move extends LinearOpMode {
         intake.setPower(0.0);
         transfer.setPower(0.0);
         turret.setPower(0.0);
+    }
+
+    private void encoderNudge(double speed, double inches) {
+        int deltaTicks = (int) Math.round(inches * TICKS_PER_INCH);
+
+        int targetFl = frontleft.getCurrentPosition() + deltaTicks;
+        int targetFr = frontright.getCurrentPosition() + deltaTicks;
+        int targetBl = backleft.getCurrentPosition() + deltaTicks;
+        int targetBr = backright.getCurrentPosition() + deltaTicks;
+
+        frontleft.setTargetPosition(targetFl);
+        frontright.setTargetPosition(targetFr);
+        backleft.setTargetPosition(targetBl);
+        backright.setTargetPosition(targetBr);
+
+        setMotorMode(DcMotor.RunMode.RUN_TO_POSITION);
+
+        double absSpeed = Math.abs(speed);
+        frontleft.setPower(absSpeed);
+        frontright.setPower(absSpeed);
+        backleft.setPower(absSpeed);
+        backright.setPower(absSpeed);
+
+        while (opModeIsActive() && frontleft.isBusy() && frontright.isBusy()) {
+            if (gamepad1 != null && (Math.abs(gamepad1.left_stick_y) > 0.15 || Math.abs(gamepad1.left_stick_x) > 0.15)) {
+                break;
+            }
+            telemetry.addData("Nudge", "In progress...");
+            telemetry.update();
+        }
+
+        frontleft.setPower(0.0);
+        frontright.setPower(0.0);
+        backleft.setPower(0.0);
+        backright.setPower(0.0);
+        setMotorMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+        resetSlewState();
     }
 
     private void setMotorMode(DcMotor.RunMode mode) {
