@@ -21,7 +21,7 @@ public class B_Intake {
     public void IntakeControls(Gamepad gamepad, Telemetry telemetry, double feedSpeed) {
         double targetPower = 0.0;
 
-        if (gamepad != null && gamepad.b) {
+        if (gamepad != null && gamepad.a) {
             targetPower = feedSpeed;
         }
 
