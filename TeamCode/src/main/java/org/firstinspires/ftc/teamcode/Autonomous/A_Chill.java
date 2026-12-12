@@ -14,41 +14,246 @@ import org.firstinspires.ftc.robotcore.external.navigation.Orientation;
 @Autonomous(name = "Auton")
 public class A_Chill extends LinearOpMode {
 
-    // Encoder & wheel constants (96 mm omni/mecanum wheel, ~537.7 PPR equivalent gearbox)
-    static final double BASE_CORE_TICKS = 28.0;
-    static final double GEAR_RATIO = (68.0 / 13.0) * (84.0 / 29.0);
-    static final double TICKS_PER_MOTOR_REV = BASE_CORE_TICKS * GEAR_RATIO;
-    static final double WHEEL_DIAMETER_INCHES = 96.0 / 25.4;
-    static final double COUNTS_PER_INCH = TICKS_PER_MOTOR_REV / (WHEEL_DIAMETER_INCHES * Math.PI);
+    // =========================================================================
+    // 1. Wheel & Encoder Math (Converts inches into motor encoder ticks)
+    // =========================================================================
+    private static final double BASE_CORE_TICKS = 28.0;
+    private static final double GEAR_RATIO = (68.0 / 13.0) * (84.0 / 29.0);
+    private static final double TICKS_PER_MOTOR_REV = BASE_CORE_TICKS * GEAR_RATIO;
+    private static final double WHEEL_DIAMETER_INCHES = 96.0 / 25.4;
+    private static final double WHEEL_CIRCUMFERENCE_INCHES = WHEEL_DIAMETER_INCHES * Math.PI;
+    private static final double COUNTS_PER_INCH = TICKS_PER_MOTOR_REV / WHEEL_CIRCUMFERENCE_INCHES;
 
-    // Mecanum strafing loses traction compared to straight rolling; tune this factor on tile
+    // Strafing sideways on foam tiles loses traction; adjust this multiplier if sideways distance is off
     private static final double STRAFE_CORRECTION = 1.15;
 
+    // =========================================================================
+    // 2. Speeds, Powers, Timings & Limits
+    // =========================================================================
     private static final double DEFAULT_DRIVE_SPEED = 0.70;
     private static final double DEFAULT_STRAFE_SPEED = 0.70;
     private static final double DEFAULT_TURN_SPEED = 0.65;
+    private static final double SUSTAINED_HOLD_POWER = 0.15;
+
+    // Flywheel uses velocity control (ticks per second); tune TARGET_FLYWHEEL_VELOCITY on your robot
+    private static final double TARGET_FLYWHEEL_VELOCITY = 3000.0;
     private static final double DEFAULT_INTAKE_POWER = 0.70;
     private static final double DEFAULT_TRANSFER_POWER = 0.70;
-    private static final double DEFAULT_FLYWHEEL_POWER = 0.75;
 
     private static final double LOW_VOLTAGE_THRESHOLD = 8.5;
     private static final double HEADING_TOLERANCE_DEG = 1.5;
+    private static final double TURN_ANGLE_DEG = 0.0; // Set a non-zero angle (e.g., 45.0 or -90.0) when a turn is needed
 
-    // Autonomous timing windows
-    private static final long AUTON_TOTAL_MS = 30000;      // 4 main drive motors powered for 30000 ms
-    private static final long MECH_ACTIVE_MS = 22500;      // turret, intake, transfer active (20000-25000 ms)
-    private static final long SEGMENT_TIMEOUT_MS = 2000;
-    private static final long TURN_TIMEOUT_MS = 2000;
+    private static final long AUTON_TOTAL_MS = 30000L;      // 4 drive motors stay active across 30,000 ms (30s)
+    private static final long MECH_ACTIVE_MS = 22500L;      // Mechanisms run for 22,500 ms (clamped to 20,000-25,000 ms)
+    private static final long SHOOT_SPINUP_MS = 800L;       // Let flywheel spin up before feeding
+    private static final long SEGMENT_TIMEOUT_MS = 2500L;
+    private static final long TURN_TIMEOUT_MS = 2000L;
 
-    // 4 mecanum drive motors + turret + intake + transfer
+    // =========================================================================
+    // 3. Hardware & Match State Variables
+    // =========================================================================
     private DcMotorEx frontleft, frontright, backleft, backright;
     private DcMotorEx turret, intake, transfer;
-
     private BNO055IMU imu;
     private VoltageSensor batterySensor;
 
+    private long autonStartMs = 0L;
+    private long autonEndMs = 0L;
+    private long mechEndMs = 0L;
+    private boolean mechanismsStopped = false;
+
     @Override
     public void runOpMode() {
+        initHardware();
+
+        telemetry.addLine("Auton Ready - Press INIT/PLAY");
+        telemetry.update();
+
+        waitForStart();
+
+        if (opModeIsActive()) {
+            runAutonomousSequence();
+        }
+
+        // Always turn everything off cleanly when autonomous ends or stops
+        stopAllMotors();
+    }
+
+    // =========================================================================
+    // Main Autonomous Sequence
+    // =========================================================================
+    private void runAutonomousSequence() {
+        autonStartMs = System.currentTimeMillis();
+
+        // Clamp mechanism runtime strictly to the 20,000 - 25,000 ms requirement
+        long safeMechMs = Math.max(20000L, Math.min(25000L, MECH_ACTIVE_MS));
+        mechEndMs = autonStartMs + safeMechMs;
+        autonEndMs = autonStartMs + AUTON_TOTAL_MS;
+        mechanismsStopped = false;
+
+        // Step 1: Spin up flywheel, then start intake and transfer
+        startShootingSequence();
+
+        // Step 2: Run movement segments in order while keeping mechanisms synced
+        if (canContinue()) {
+            moveMecanumInches(6.0, -18.0, activeStrafeSpeed(), SEGMENT_TIMEOUT_MS);
+        }
+        if (canContinue() && Math.abs(TURN_ANGLE_DEG) >= HEADING_TOLERANCE_DEG) {
+            turnRelativeDegrees(TURN_ANGLE_DEG, activeTurnSpeed(), TURN_TIMEOUT_MS);
+        }
+        if (canContinue()) {
+            moveMecanumInches(8.0, -24.0, activeStrafeSpeed(), SEGMENT_TIMEOUT_MS);
+        }
+        if (canContinue()) {
+            moveMecanumInches(4.0, -6.0, activeDriveSpeed(), SEGMENT_TIMEOUT_MS);
+        }
+
+        // Step 3: Hold sustained drive power until the full 30,000 ms autonomous window finishes
+        setDriveMode(DcMotorEx.RunMode.RUN_WITHOUT_ENCODER);
+        while (canContinue()) {
+            syncMechanisms();
+            setDrivePower(activeSustainedPower());
+            updateTelemetry("Sustained Drive Hold");
+            idle();
+        }
+
+        stopMechanisms();
+    }
+
+    private boolean canContinue() {
+        return opModeIsActive() && System.currentTimeMillis() < autonEndMs;
+    }
+
+    // =========================================================================
+    // Shooting & Mechanism Control
+    // =========================================================================
+    private void startShootingSequence() {
+        if (!canContinue() || System.currentTimeMillis() >= mechEndMs) return;
+
+        // Start flywheel velocity control first so it has time to spin up
+        turret.setVelocity(activeFlywheelVelocity());
+
+        long spinupEnd = Math.min(System.currentTimeMillis() + SHOOT_SPINUP_MS, mechEndMs);
+        while (opModeIsActive() && System.currentTimeMillis() < spinupEnd) {
+            updateTelemetry("Flywheel Spinup");
+            idle();
+        }
+
+        // Turn on intake and transfer together once the mechanism window is active
+        syncMechanisms();
+    }
+
+    private void syncMechanisms() {
+        if (mechanismsStopped || System.currentTimeMillis() >= mechEndMs) {
+            stopMechanisms();
+            return;
+        }
+
+        turret.setVelocity(activeFlywheelVelocity());
+        intake.setPower(clamp(activeIntakePower(), -1.0, 1.0));
+        transfer.setPower(clamp(activeTransferPower(), -1.0, 1.0));
+    }
+
+    private void stopMechanisms() {
+        turret.setVelocity(0.0);
+        turret.setPower(0.0);
+        intake.setPower(0.0);
+        transfer.setPower(0.0);
+        mechanismsStopped = true;
+    }
+
+    // =========================================================================
+    // Mecanum Translation & IMU Turning
+    // =========================================================================
+    private void moveMecanumInches(double forwardInches, double strafeInches, double maxSpeed, long timeoutMs) {
+        if (!canContinue()) return;
+        syncMechanisms();
+
+        double forwardTicks = forwardInches * COUNTS_PER_INCH;
+        double strafeTicks = strafeInches * COUNTS_PER_INCH * STRAFE_CORRECTION;
+
+        // X-drive mecanum wheel formulas: forward > 0 is forward, strafe > 0 is right
+        double rawFL = forwardTicks + strafeTicks;
+        double rawFR = forwardTicks - strafeTicks;
+        double rawBL = forwardTicks - strafeTicks;
+        double rawBR = forwardTicks + strafeTicks;
+
+        int targetFL = frontleft.getCurrentPosition() + (int) Math.round(rawFL);
+        int targetFR = frontright.getCurrentPosition() + (int) Math.round(rawFR);
+        int targetBL = backleft.getCurrentPosition() + (int) Math.round(rawBL);
+        int targetBR = backright.getCurrentPosition() + (int) Math.round(rawBR);
+
+        // Scale each wheel's power proportionally so all wheels arrive together
+        double largestMove = Math.max(
+                Math.max(Math.abs(rawFL), Math.abs(rawFR)),
+                Math.max(Math.abs(rawBL), Math.abs(rawBR))
+        );
+        double speed = clamp(Math.abs(maxSpeed), 0.05, 1.0);
+
+        frontleft.setTargetPosition(targetFL);
+        frontright.setTargetPosition(targetFR);
+        backleft.setTargetPosition(targetBL);
+        backright.setTargetPosition(targetBR);
+
+        setDriveMode(DcMotorEx.RunMode.RUN_TO_POSITION);
+
+        frontleft.setPower(largestMove > 0 ? (Math.abs(rawFL) / largestMove) * speed : 0.0);
+        frontright.setPower(largestMove > 0 ? (Math.abs(rawFR) / largestMove) * speed : 0.0);
+        backleft.setPower(largestMove > 0 ? (Math.abs(rawBL) / largestMove) * speed : 0.0);
+        backright.setPower(largestMove > 0 ? (Math.abs(rawBR) / largestMove) * speed : 0.0);
+
+        long moveEnd = Math.min(System.currentTimeMillis() + timeoutMs, autonEndMs);
+        while (opModeIsActive()
+                && System.currentTimeMillis() < moveEnd
+                && (frontleft.isBusy() || frontright.isBusy() || backleft.isBusy() || backright.isBusy())) {
+            syncMechanisms();
+            updateTelemetry(String.format("Move (%.1f F, %.1f S)", forwardInches, strafeInches));
+            idle();
+        }
+
+        // Briefly hold sustained power at the end of the move without blocking later segments
+        setDriveMode(DcMotorEx.RunMode.RUN_WITHOUT_ENCODER);
+        setDrivePower(activeSustainedPower());
+    }
+
+    private void turnRelativeDegrees(double deltaDegrees, double turnSpeed, long timeoutMs) {
+        if (!canContinue()) return;
+        syncMechanisms();
+
+        double targetHeading = normalizeAngle(getHeading() + deltaDegrees);
+        double speed = clamp(Math.abs(turnSpeed), 0.05, 1.0);
+
+        setDriveMode(DcMotorEx.RunMode.RUN_WITHOUT_ENCODER);
+
+        // Positive deltaDegrees turns counter-clockwise (left side back, right side forward)
+        double leftPower = (deltaDegrees > 0) ? -speed : speed;
+        double rightPower = (deltaDegrees > 0) ? speed : -speed;
+        frontleft.setPower(leftPower);
+        backleft.setPower(leftPower);
+        frontright.setPower(rightPower);
+        backright.setPower(rightPower);
+
+        long turnEnd = Math.min(System.currentTimeMillis() + timeoutMs, autonEndMs);
+        while (opModeIsActive() && System.currentTimeMillis() < turnEnd) {
+            syncMechanisms();
+            double error = normalizeAngle(targetHeading - getHeading());
+            if (Math.abs(error) < HEADING_TOLERANCE_DEG) {
+                break;
+            }
+            telemetry.addData("Heading Error", "%.1f deg", error);
+            updateTelemetry("IMU Turn");
+            idle();
+        }
+
+        setDrivePower(activeSustainedPower());
+        setDriveMode(DcMotorEx.RunMode.RUN_USING_ENCODER);
+    }
+
+    // =========================================================================
+    // Hardware Setup, Voltage Scaling & Telemetry
+    // =========================================================================
+    private void initHardware() {
         frontleft  = hardwareMap.get(DcMotorEx.class, "frontleft");
         frontright = hardwareMap.get(DcMotorEx.class, "frontright");
         backleft   = hardwareMap.get(DcMotorEx.class, "backleft");
@@ -57,20 +262,25 @@ public class A_Chill extends LinearOpMode {
         intake     = hardwareMap.get(DcMotorEx.class, "intake");
         transfer   = hardwareMap.get(DcMotorEx.class, "transfer");
 
-        DcMotorEx[] driveMotors = {frontleft, frontright, backleft, backright};
-
-        // Left side reversed so positive power drives forward on both sides
+        // Reverse left drive motors so positive power moves both sides forward
         frontleft.setDirection(DcMotorEx.Direction.REVERSE);
         backleft.setDirection(DcMotorEx.Direction.REVERSE);
         frontright.setDirection(DcMotorEx.Direction.FORWARD);
         backright.setDirection(DcMotorEx.Direction.FORWARD);
 
-        for (DcMotorEx m : driveMotors) {
-            m.setMode(DcMotorEx.RunMode.STOP_AND_RESET_ENCODER);
-            m.setMode(DcMotorEx.RunMode.RUN_USING_ENCODER);
-            m.setZeroPowerBehavior(DcMotorEx.ZeroPowerBehavior.BRAKE);
+        DcMotorEx[] driveMotors = {frontleft, frontright, backleft, backright};
+        for (DcMotorEx motor : driveMotors) {
+            motor.setMode(DcMotorEx.RunMode.STOP_AND_RESET_ENCODER);
+            motor.setMode(DcMotorEx.RunMode.RUN_USING_ENCODER);
+            motor.setZeroPowerBehavior(DcMotorEx.ZeroPowerBehavior.BRAKE);
         }
 
+        // Turret uses encoder feedback for velocity control; float when stopped
+        turret.setDirection(DcMotorEx.Direction.FORWARD);
+        turret.setMode(DcMotorEx.RunMode.RUN_USING_ENCODER);
+        turret.setZeroPowerBehavior(DcMotorEx.ZeroPowerBehavior.FLOAT);
+
+        // Intake and transfer run directly by power with brake behavior
         intake.setDirection(DcMotorEx.Direction.FORWARD);
         intake.setMode(DcMotorEx.RunMode.RUN_WITHOUT_ENCODER);
         intake.setZeroPowerBehavior(DcMotorEx.ZeroPowerBehavior.BRAKE);
@@ -78,10 +288,6 @@ public class A_Chill extends LinearOpMode {
         transfer.setDirection(DcMotorEx.Direction.FORWARD);
         transfer.setMode(DcMotorEx.RunMode.RUN_WITHOUT_ENCODER);
         transfer.setZeroPowerBehavior(DcMotorEx.ZeroPowerBehavior.BRAKE);
-
-        turret.setDirection(DcMotorEx.Direction.FORWARD);
-        turret.setMode(DcMotorEx.RunMode.RUN_USING_ENCODER);
-        turret.setZeroPowerBehavior(DcMotorEx.ZeroPowerBehavior.FLOAT);
 
         BNO055IMU.Parameters imuParams = new BNO055IMU.Parameters();
         imuParams.mode = BNO055IMU.SensorMode.IMU;
@@ -92,235 +298,37 @@ public class A_Chill extends LinearOpMode {
         if (hardwareMap.voltageSensor.iterator().hasNext()) {
             batterySensor = hardwareMap.voltageSensor.iterator().next();
         }
-
-        telemetry.addLine("Auton Ready (30s Drive + 20-25s Turret/Intake/Transfer)");
-        telemetry.update();
-
-        waitForStart();
-
-        if (opModeIsActive()) {
-            runAutonomousWithContinuousDrive();
-        }
-
-        stopAllMotors();
     }
 
-    /**
-     * Keeps the 4 main drive motors powered throughout the full 30000 ms autonomous window,
-     * while powering turret, intake, and transfer for MECH_ACTIVE_MS (22500 ms, within 20000-25000 ms).
-     */
-    private void runAutonomousWithContinuousDrive() {
-        long autonStart = System.currentTimeMillis();
-        long clampedMechMs = Math.max(20000L, Math.min(25000L, MECH_ACTIVE_MS));
-        long mechEnd = autonStart + clampedMechMs;
-        long autonEnd = autonStart + AUTON_TOTAL_MS;
-
-        boolean mechanismsStopped = false;
-
-        // Start turret, intake, and transfer at the beginning of the 20000-25000 ms window
-        setMechanismsPower(activeFlywheelPower(), activeIntakePower(), activeTransferPower());
-
-        // Execute autonomous movement segments while keeping drive motors powered for 30000 ms
-        while (opModeIsActive() && System.currentTimeMillis() < autonEnd) {
-            updateMechanismWindow(mechEnd, mechanismsStopped);
-            if (System.currentTimeMillis() >= mechEnd) {
-                mechanismsStopped = true;
-            }
-
-            if (System.currentTimeMillis() < autonEnd) {
-                driveMecanumSustained(6.0, -18.0, activeStrafeSpeed(), SEGMENT_TIMEOUT_MS, autonEnd, mechEnd, mechanismsStopped);
-                mechanismsStopped = mechanismsStopped || System.currentTimeMillis() >= mechEnd;
-            }
-            if (System.currentTimeMillis() < autonEnd) {
-                driveMecanumSustained(8.0, -24.0, activeStrafeSpeed(), SEGMENT_TIMEOUT_MS, autonEnd, mechEnd, mechanismsStopped);
-                mechanismsStopped = mechanismsStopped || System.currentTimeMillis() >= mechEnd;
-            }
-            if (System.currentTimeMillis() < autonEnd) {
-                driveMecanumSustained(4.0, -6.0, activeDriveSpeed(), SEGMENT_TIMEOUT_MS, autonEnd, mechEnd, mechanismsStopped);
-                mechanismsStopped = mechanismsStopped || System.currentTimeMillis() >= mechEnd;
-            }
-
-            // Hold low sustained drive power through any remaining time up to 30000 ms
-            while (opModeIsActive() && System.currentTimeMillis() < autonEnd) {
-                updateMechanismWindow(mechEnd, mechanismsStopped);
-                if (System.currentTimeMillis() >= mechEnd) {
-                    mechanismsStopped = true;
-                }
-                setDriveSustainedPower(0.15);
-                telemetry.addData("Auton Elapsed", "%.1f / %.1f s",
-                        (System.currentTimeMillis() - autonStart) / 1000.0, AUTON_TOTAL_MS / 1000.0);
-                telemetry.addData("Mechs Active", !mechanismsStopped);
-                telemetry.update();
-                idle();
-            }
-        }
+    private void setDriveMode(DcMotorEx.RunMode mode) {
+        frontleft.setMode(mode);
+        frontright.setMode(mode);
+        backleft.setMode(mode);
+        backright.setMode(mode);
     }
 
-    private void updateMechanismWindow(long mechEnd, boolean alreadyStopped) {
-        if (!alreadyStopped && System.currentTimeMillis() >= mechEnd) {
-            stopMechanisms();
-        } else if (System.currentTimeMillis() < mechEnd) {
-            setMechanismsPower(activeFlywheelPower(), activeIntakePower(), activeTransferPower());
-        }
-    }
-
-    private void setMechanismsPower(double turretPower, double intakePower, double transferPower) {
-        double safeTurret = Math.max(0.0, Math.min(0.85, turretPower));
-        double safeIntake = Math.max(-1.0, Math.min(1.0, intakePower));
-        double safeTransfer = Math.max(-1.0, Math.min(1.0, transferPower));
-
-        turret.setPower(safeTurret);
-        intake.setPower(safeIntake);
-        transfer.setPower(safeTransfer);
-    }
-
-    private void stopMechanisms() {
-        turret.setPower(0.0);
-        intake.setPower(0.0);
-        transfer.setPower(0.0);
-    }
-
-    private void setDriveSustainedPower(double power) {
-        frontleft.setMode(DcMotorEx.RunMode.RUN_WITHOUT_ENCODER);
-        frontright.setMode(DcMotorEx.RunMode.RUN_WITHOUT_ENCODER);
-        backleft.setMode(DcMotorEx.RunMode.RUN_WITHOUT_ENCODER);
-        backright.setMode(DcMotorEx.RunMode.RUN_WITHOUT_ENCODER);
-
-        frontleft.setPower(power);
-        frontright.setPower(power);
-        backleft.setPower(power);
-        backright.setPower(power);
-    }
-
-    /**
-     * Full mecanum translation in inches using standard X-drive wheel vectors:
-     *   FL = +forward +strafe
-     *   FR = +forward -strafe
-     *   BL = -forward +strafe
-     *   BR = -forward -strafe
-     * where forward > 0 moves forward and strafe > 0 moves right (strafe < 0 moves left).
-     */
-    private void driveMecanumSustained(double forwardInches, double strafeInches, double maxSpeed,
-                                       long timeoutMs, long autonEnd, long mechEnd, boolean mechanismsStopped) {
-        if (!opModeIsActive()) return;
-
-        double strafeTicksPerInch = COUNTS_PER_INCH * STRAFE_CORRECTION;
-        double rawFL = (forwardInches * COUNTS_PER_INCH) + (strafeInches * strafeTicksPerInch);
-        double rawFR = (forwardInches * COUNTS_PER_INCH) - (strafeInches * strafeTicksPerInch);
-        double rawBL = (forwardInches * COUNTS_PER_INCH) - (strafeInches * strafeTicksPerInch);
-        double rawBR = (forwardInches * COUNTS_PER_INCH) + (strafeInches * strafeTicksPerInch);
-
-        int targetFL = frontleft.getCurrentPosition() + (int) Math.round(rawFL);
-        int targetFR = frontright.getCurrentPosition() + (int) Math.round(rawFR);
-        int targetBL = backleft.getCurrentPosition() + (int) Math.round(rawBL);
-        int targetBR = backright.getCurrentPosition() + (int) Math.round(rawBR);
-
-        double maxMagnitude = Math.max(
-                Math.max(Math.abs(rawFL), Math.abs(rawFR)),
-                Math.max(Math.abs(rawBL), Math.abs(rawBR))
-        );
-
-        double clampedSpeed = Math.max(0.05, Math.min(1.0, Math.abs(maxSpeed)));
-        double pFL = (maxMagnitude > 0) ? (Math.abs(rawFL) / maxMagnitude) * clampedSpeed : 0.0;
-        double pFR = (maxMagnitude > 0) ? (Math.abs(rawFR) / maxMagnitude) * clampedSpeed : 0.0;
-        double pBL = (maxMagnitude > 0) ? (Math.abs(rawBL) / maxMagnitude) * clampedSpeed : 0.0;
-        double pBR = (maxMagnitude > 0) ? (Math.abs(rawBR) / maxMagnitude) * clampedSpeed : 0.0;
-
-        frontleft.setTargetPosition(targetFL);
-        frontright.setTargetPosition(targetFR);
-        backleft.setTargetPosition(targetBL);
-        backright.setTargetPosition(targetBR);
-
-        frontleft.setMode(DcMotorEx.RunMode.RUN_TO_POSITION);
-        frontright.setMode(DcMotorEx.RunMode.RUN_TO_POSITION);
-        backleft.setMode(DcMotorEx.RunMode.RUN_TO_POSITION);
-        backright.setMode(DcMotorEx.RunMode.RUN_TO_POSITION);
-
-        frontleft.setPower(pFL);
-        frontright.setPower(pFR);
-        backleft.setPower(pBL);
-        backright.setPower(pBR);
-
-        long startTime = System.currentTimeMillis();
-        long endTime = Math.min(startTime + timeoutMs, autonEnd);
-
-        while (opModeIsActive()
-                && System.currentTimeMillis() < endTime
-                && (frontleft.isBusy() || frontright.isBusy() || backleft.isBusy() || backright.isBusy())) {
-            updateMechanismWindow(mechEnd, mechanismsStopped);
-            if (System.currentTimeMillis() >= mechEnd) {
-                mechanismsStopped = true;
-            }
-            telemetry.addData("Mode", "Mecanum (%.1f F, %.1f S)", forwardInches, strafeInches);
-            telemetry.addData("Voltage", "%.2f V", getBatteryVoltage());
-            telemetry.addData("Tu / In / Tr Pwr", "%.2f / %.2f / %.2f",
-                    turret.getPower(), intake.getPower(), transfer.getPower());
-            telemetry.update();
-            idle();
-        }
-
-        // Keep a small sustained power on all 4 main motors throughout the 30000 ms autonomous run
-        while (opModeIsActive() && System.currentTimeMillis() < endTime) {
-            updateMechanismWindow(mechEnd, mechanismsStopped);
-            if (System.currentTimeMillis() >= mechEnd) {
-                mechanismsStopped = true;
-            }
-            setDriveSustainedPower(0.15);
-            telemetry.addData("Mode", "Sustained Drive");
-            telemetry.update();
-            idle();
-        }
-    }
-
-    private void turnToRelativeHeading(double deltaDegrees, double turnSpeed, long timeoutMs) {
-        if (!opModeIsActive()) return;
-
-        double targetHeading = normalizeAngle(getHeading() + deltaDegrees);
-        double speed = Math.max(0.05, Math.min(1.0, Math.abs(turnSpeed)));
-
-        frontleft.setMode(DcMotorEx.RunMode.RUN_WITHOUT_ENCODER);
-        backleft.setMode(DcMotorEx.RunMode.RUN_WITHOUT_ENCODER);
-        frontright.setMode(DcMotorEx.RunMode.RUN_WITHOUT_ENCODER);
-        backright.setMode(DcMotorEx.RunMode.RUN_WITHOUT_ENCODER);
-
-        double leftCmd = (deltaDegrees > 0) ? -speed : speed;
-        double rightCmd = (deltaDegrees > 0) ? speed : -speed;
-
-        frontleft.setPower(leftCmd);
-        backleft.setPower(leftCmd);
-        frontright.setPower(rightCmd);
-        backright.setPower(rightCmd);
-
-        long startTime = System.currentTimeMillis();
-        while (opModeIsActive() && (System.currentTimeMillis() - startTime) < timeoutMs) {
-            double error = normalizeAngle(targetHeading - getHeading());
-            if (Math.abs(error) < HEADING_TOLERANCE_DEG) {
-                break;
-            }
-            telemetry.addData("Mode", "IMU Turn");
-            telemetry.addData("Voltage", "%.2f V", getBatteryVoltage());
-            telemetry.addData("Heading Error", "%.1f deg", error);
-            telemetry.update();
-            idle();
-        }
-
-        frontleft.setPower(0);
-        backleft.setPower(0);
-        frontright.setPower(0);
-        backright.setPower(0);
-
-        frontleft.setMode(DcMotorEx.RunMode.RUN_USING_ENCODER);
-        frontright.setMode(DcMotorEx.RunMode.RUN_USING_ENCODER);
-        backleft.setMode(DcMotorEx.RunMode.RUN_USING_ENCODER);
-        backright.setMode(DcMotorEx.RunMode.RUN_USING_ENCODER);
+    private void setDrivePower(double power) {
+        double safePower = clamp(power, -1.0, 1.0);
+        frontleft.setPower(safePower);
+        frontright.setPower(safePower);
+        backleft.setPower(safePower);
+        backright.setPower(safePower);
     }
 
     private void stopAllMotors() {
-        frontleft.setPower(0.0);
-        frontright.setPower(0.0);
-        backleft.setPower(0.0);
-        backright.setPower(0.0);
+        setDrivePower(0.0);
         stopMechanisms();
+    }
+
+    private void updateTelemetry(String step) {
+        long now = System.currentTimeMillis();
+        double elapsedSec = Math.max(0.0, (now - autonStartMs) / 1000.0);
+        telemetry.addData("Step", step);
+        telemetry.addData("Auton Time", "%.1f / %.1f s", elapsedSec, AUTON_TOTAL_MS / 1000.0);
+        telemetry.addData("Mechs Active", !mechanismsStopped && now < mechEndMs);
+        telemetry.addData("Battery", "%.2f V", getBatteryVoltage());
+        telemetry.addData("Intake / Transfer", "%.2f / %.2f", intake.getPower(), transfer.getPower());
+        telemetry.update();
     }
 
     private double getBatteryVoltage() {
@@ -328,8 +336,8 @@ public class A_Chill extends LinearOpMode {
     }
 
     private boolean isLowVoltage() {
-        double v = getBatteryVoltage();
-        return v > 0.5 && v < LOW_VOLTAGE_THRESHOLD;
+        double voltage = getBatteryVoltage();
+        return voltage > 0.5 && voltage < LOW_VOLTAGE_THRESHOLD;
     }
 
     private double activeDriveSpeed() {
@@ -344,12 +352,16 @@ public class A_Chill extends LinearOpMode {
         return isLowVoltage() ? 0.35 : DEFAULT_TURN_SPEED;
     }
 
-    private double activeIntakePower() {
-        return isLowVoltage() ? 0.45 : DEFAULT_INTAKE_POWER;
+    private double activeSustainedPower() {
+        return isLowVoltage() ? 0.10 : SUSTAINED_HOLD_POWER;
     }
 
-    private double activeFlywheelPower() {
-        return isLowVoltage() ? 0.50 : DEFAULT_FLYWHEEL_POWER;
+    private double activeFlywheelVelocity() {
+        return isLowVoltage() ? TARGET_FLYWHEEL_VELOCITY * 0.70 : TARGET_FLYWHEEL_VELOCITY;
+    }
+
+    private double activeIntakePower() {
+        return isLowVoltage() ? 0.45 : DEFAULT_INTAKE_POWER;
     }
 
     private double activeTransferPower() {
@@ -366,5 +378,9 @@ public class A_Chill extends LinearOpMode {
     private double normalizeAngle(double angle) {
         angle = ((angle + 180.0) % 360.0 + 360.0) % 360.0 - 180.0;
         return (angle == -180.0) ? 180.0 : angle;
+    }
+
+    private double clamp(double value, double min, double max) {
+        return Math.max(min, Math.min(max, value));
     }
 }
