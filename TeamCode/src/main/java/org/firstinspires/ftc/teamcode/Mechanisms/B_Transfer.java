@@ -38,14 +38,14 @@ public class B_Transfer {
     /**
      * Feeds forward while the B button is held; stops when released.
      */
-    public void updateWithBButton(Gamepad gamepad, double feedSpeed) {
+    public void updateWithAButton(Gamepad gamepad, double feedSpeed) {
         // ADDED: Null guard so gamepad.b is never read on a null Gamepad
         if (gamepad == null) {
             stop();
             return;
         }
 
-        if (gamepad.b) {
+        if (gamepad.a) {
             feed(feedSpeed);
         } else {
             stop();

@@ -1,6 +1,7 @@
 package org.firstinspires.ftc.teamcode.TeleOp;
 
 import com.qualcomm.hardware.rev.RevHubOrientationOnRobot;
+import com.qualcomm.robotcore.eventloop.opmode.Disabled;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.DcMotor;
@@ -9,7 +10,9 @@ import com.qualcomm.robotcore.hardware.IMU;
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.teamcode.Mechanisms.B_Intake;
 import org.firstinspires.ftc.teamcode.Mechanisms.B_Transfer;
+import org.firstinspires.ftc.teamcode.Mechanisms.Turret;
 
+@Disabled
 @TeleOp(name = "T_Control")
 public class T_Control extends LinearOpMode {
 
@@ -20,9 +23,8 @@ public class T_Control extends LinearOpMode {
     private B_Intake intake = new B_Intake();
     private B_Transfer transfer;
 
-    // =========================================================================
-    // ENCODER MATH: REV UltraPlanetary (5:1 + 3:1) + goBILDA Direct-Drive Mecanum
-    // =========================================================================
+    private Turret turret;
+
 
     static final double feedSpeed = 0.6;
 
@@ -69,7 +71,7 @@ public class T_Control extends LinearOpMode {
                     imu.resetYaw();
                 }
 
-                double speedMultiplier = 0.8;
+                double speedMultiplier = 0.4;
 
                 // --- FIELD-CENTRIC MECANUM DRIVE (Uses Control Hub IMU) ---
                 double y  = -gamepad1.left_stick_y; // Forward/Backward (negated because up is -1)
@@ -94,7 +96,7 @@ public class T_Control extends LinearOpMode {
 
                 // --- INTAKE & TRANSFER CONTROLS ---
                 intake.IntakeControls(gamepad1, telemetry, feedSpeed);
-                transfer.updateWithBButton(gamepad1, feedSpeed);
+                transfer.updateWithAButton(gamepad1, feedSpeed);
             } else {
                 frontleft.setPower(0);
                 backleft.setPower(0);
@@ -110,7 +112,7 @@ public class T_Control extends LinearOpMode {
         }
 
         //stop mechanisms when OpMode ends
-        intake.IntakeControls(null, null, 0);
+        intake.IntakeControls(null, null, 0.35);
         transfer.stop();
     }
 
