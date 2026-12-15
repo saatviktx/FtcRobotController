@@ -1,278 +1,286 @@
 package org.firstinspires.ftc.teamcode.TeleOp;
 
-import com.qualcomm.hardware.rev.RevHubOrientationOnRobot;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.DcMotor;
+import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
-import com.qualcomm.robotcore.hardware.IMU;
 import com.qualcomm.robotcore.util.ElapsedTime;
 
-import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
-
+/**
+ * CONTROLS (Gamepad 1)
+ *   Left stick   : robot-oriented drive (forward/back + strafe)
+ *   Right stick  : rotate around robot center (push right = clockwise)
+ *   Right trigger: flywheel. Pull further = faster (up to FLYWHEEL_MAX_RPM)
+ *   A / Y        : intake in / reverse
+ *   B / X        : transfer feed / reverse
+ *
+ * MOTORS (7 total, all REV Ultraplanetary / HD Hex)
+ *   frontleft, frontright, backleft, backright, intake, transfer, turret (flywheel)
+ */
 @TeleOp(name = "MOVEPLEASE")
 public class TestMove extends LinearOpMode {
 
+    // =====================================================================
+    //  TUNING VALUES
+    // =====================================================================
+
+    // ---- Drive (all at maximum) ----
+    static final double DRIVE_SPEED       = 1.0;
+    static final double ROTATE_SPEED      = 1.0;
+    static final double STICK_DEADZONE    = 0.05;
+    static final double MAX_ACCEL_PER_SEC = 500.0; // drive power ramp. 500 = effectively off, ~4 = smooth
+
+    // ---- Intake & Transfer (all at maximum) ----
+    static final double INTAKE_POWER   = 1.0;
+    static final double TRANSFER_POWER = 1.0;
+
+    // ---- REV HD Hex motor constants ----
+    static final double HD_HEX_FREE_SPEED_RPM = 6000.0; // motor shaft, no gearbox
+    static final double HD_HEX_TICKS_PER_REV  = 28.0;   // encoder ticks per motor-shaft rev
+
+    // ---- Flywheel ----
+    // Total gearbox ratio on the flywheel motor (1.0 = no gearbox / direct drive).
+    // Examples: one 3:1 cartridge = 3.0, 4:1 = 4.0, 3:1 + 4:1 stacked = 12.0
+    static final double FLYWHEEL_GEAR_RATIO = 1.0;
+    // Fraction of free speed we allow as the top target. A motor under load can't
+    // hit 100% of free speed, so a little headroom keeps the controller stable.
+    static final double FLYWHEEL_MAX_SPEED_FRACTION = 0.95;
+    static final double FLYWHEEL_TRIGGER_DEADZONE   = 0.05;
+
+    // Overshoot protection
+    static final double FLYWHEEL_ACCEL_RPM_PER_SEC = 4000.0; // how fast target ramps UP (lower = gentler spin-up)
+    static final double FLYWHEEL_DECEL_RPM_PER_SEC = 8000.0; // how fast target ramps DOWN
+    static final double FLYWHEEL_KP = 10.0;
+    static final double FLYWHEEL_KI = 0.0;  // keep 0 - integral term is the main cause of overshoot
+    static final double FLYWHEEL_KD = 0.0;
+    // kF is computed automatically from the max speed below (feedforward does most of the work)
+
+    // Telemetry "READY" light when actual RPM is within this fraction of the target
+    static final double FLYWHEEL_READY_TOLERANCE = 0.03;
+
+    // Set to false if the flywheel motor has NO encoder plugged in (falls back to plain power)
+    static final boolean FLYWHEEL_USE_ENCODER = true;
+
+    // ---- Motor directions (flip if something spins the wrong way) ----
+    static final DcMotorSimple.Direction FL_DIR       = DcMotorSimple.Direction.REVERSE;
+    static final DcMotorSimple.Direction BL_DIR       = DcMotorSimple.Direction.REVERSE;
+    static final DcMotorSimple.Direction FR_DIR       = DcMotorSimple.Direction.FORWARD;
+    static final DcMotorSimple.Direction BR_DIR       = DcMotorSimple.Direction.FORWARD;
+    static final DcMotorSimple.Direction INTAKE_DIR   = DcMotorSimple.Direction.FORWARD;
+    static final DcMotorSimple.Direction TRANSFER_DIR = DcMotorSimple.Direction.FORWARD;
+    static final DcMotorSimple.Direction FLYWHEEL_DIR = DcMotorSimple.Direction.FORWARD;
+
+    // =====================================================================
+    //  DERIVED VALUES (don't edit)
+    // =====================================================================
+
+    static final double FLYWHEEL_TICKS_PER_REV = HD_HEX_TICKS_PER_REV * FLYWHEEL_GEAR_RATIO;
+    static final double FLYWHEEL_FREE_RPM      = HD_HEX_FREE_SPEED_RPM / FLYWHEEL_GEAR_RATIO;
+    static final double FLYWHEEL_MAX_RPM       = FLYWHEEL_FREE_RPM * FLYWHEEL_MAX_SPEED_FRACTION;
+    static final double FLYWHEEL_MAX_TICKS_PER_SEC = FLYWHEEL_FREE_RPM / 60.0 * FLYWHEEL_TICKS_PER_REV;
+    static final double FLYWHEEL_KF = 32767.0 / FLYWHEEL_MAX_TICKS_PER_SEC;
+
+    // =====================================================================
+    //  HARDWARE & STATE
+    // =====================================================================
+
     private DcMotor frontleft, frontright, backleft, backright;
-    private DcMotor intake, transfer, turret;
-    private IMU imu;
+    private DcMotor intake, transfer;
+    private DcMotorEx flywheel;
 
-    static final boolean IS_MECANUM = true;
+    private double flPower, frPower, blPower, brPower;
+    private double flywheelTargetRpm = 0.0; // ramped target actually sent to the motor
 
-    static final double TICKS_PER_MOTOR_REV = 537.7;
-    static final double WHEEL_DIAMETER_INCHES = 3.78;
-    static final double feedSpeed = 1.0;
-    static final double TICKS_PER_INCH = TICKS_PER_MOTOR_REV / (WHEEL_DIAMETER_INCHES * Math.PI);
-
-    // Smooth power ramp rate per second (adjust higher for snappier response)
-    private static final double MAX_ACCEL_PER_SEC = 500.0;
-    private static final double DEADZONE = 0.05;
-
-    private double currentFlPower = 0.0;
-    private double currentBlPower = 0.0;
-    private double currentFrPower = 0.0;
-    private double currentBrPower = 0.0;
+    // =====================================================================
+    //  MAIN LOOP
+    // =====================================================================
 
     @Override
     public void runOpMode() {
-        frontleft  = hardwareMap.get(DcMotor.class, "frontleft");
-        frontright = hardwareMap.get(DcMotor.class, "frontright");
-        backleft   = hardwareMap.get(DcMotor.class, "backleft");
-        backright  = hardwareMap.get(DcMotor.class, "backright");
+        initHardware();
 
-        intake   = hardwareMap.get(DcMotor.class, "intake");
-        transfer = hardwareMap.get(DcMotor.class, "transfer");
-        turret   = hardwareMap.get(DcMotor.class, "turret");
-
-        frontleft.setDirection(DcMotorSimple.Direction.REVERSE);
-        backleft.setDirection(DcMotorSimple.Direction.REVERSE);
-        frontright.setDirection(DcMotorSimple.Direction.FORWARD);
-        backright.setDirection(DcMotorSimple.Direction.FORWARD);
-
-        setMotorMode(DcMotor.RunMode.STOP_AND_RESET_ENCODER);
-        setMotorMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
-        setMotorZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-
-        intake.setDirection(DcMotorSimple.Direction.FORWARD);
-        intake.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
-        intake.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        intake.setPower(0.0);
-
-        transfer.setDirection(DcMotorSimple.Direction.FORWARD);
-        transfer.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
-        transfer.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        transfer.setPower(0.0);
-
-        turret.setDirection(DcMotorSimple.Direction.FORWARD);
-        turret.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
-        turret.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        turret.setPower(0.0);
-
-        imu = hardwareMap.get(IMU.class, "imu");
-        IMU.Parameters parameters = new IMU.Parameters(new RevHubOrientationOnRobot(
-                RevHubOrientationOnRobot.LogoFacingDirection.UP,
-                RevHubOrientationOnRobot.UsbFacingDirection.FORWARD));
-        imu.initialize(parameters);
-        imu.resetYaw();
-
-        telemetry.addData("Status", "Initialized. Press Start for TeleOp.");
+        telemetry.addData("Status", "Initialized. Press Start.");
+        telemetry.addData("Flywheel max RPM", "%.0f", FLYWHEEL_MAX_RPM);
         telemetry.update();
 
         ElapsedTime loopTimer = new ElapsedTime();
-
         waitForStart();
         loopTimer.reset();
 
         while (opModeIsActive()) {
             double dt = Math.min(loopTimer.seconds(), 0.1);
             loopTimer.reset();
-            double maxStep = MAX_ACCEL_PER_SEC * dt;
 
-            double turretPower = 0.0;
-
-            if (gamepad1 != null) {
-                if (gamepad1.back) {
-                    imu.resetYaw();
-                }
-
-                double speedMultiplier = 1.0;
-
-                // Both joysticks forward = +forward, both backward = -forward
-                double leftForward  = scaledDeadzone(-gamepad1.left_stick_y);
-                double rightForward = scaledDeadzone(-gamepad1.right_stick_y);
-                double forward = clamp((leftForward + rightForward) * 0.5, -1.0, 1.0);
-
-                // Left stick forward + right stick backward = turn left (+rotate)
-                // Right stick forward + left stick backward = turn right (-rotate)
-                double rotate = clamp((leftForward - rightForward) * 0.5, -1.0, 1.0);
-
-                // Right bumper = strafe right (+1.0), Left bumper = strafe left (-1.0)
-                double strafe = 0.0;
-                if (gamepad1.right_bumper && !gamepad1.left_bumper) {
-                    strafe = 1.0;
-                } else if (gamepad1.left_bumper && !gamepad1.right_bumper) {
-                    strafe = -1.0;
-                }
-
-                if (IS_MECANUM) {
-                    mecanumDrive(forward * speedMultiplier, strafe * speedMultiplier, rotate * speedMultiplier, maxStep);
-                } else {
-                    double denom = Math.max(Math.abs(forward) + Math.abs(rotate), 1.0);
-                    double targetFl = clamp(((forward + rotate) / denom) * speedMultiplier, -1.0, 1.0);
-                    double targetBl = clamp(((forward + rotate) / denom) * speedMultiplier, -1.0, 1.0);
-                    double targetFr = clamp(((forward - rotate) / denom) * speedMultiplier, -1.0, 1.0);
-                    double targetBr = clamp(((forward - rotate) / denom) * speedMultiplier, -1.0, 1.0);
-
-                    currentFlPower = slewTowards(currentFlPower, targetFl, maxStep);
-                    currentBlPower = slewTowards(currentBlPower, targetBl, maxStep);
-                    currentFrPower = slewTowards(currentFrPower, targetFr, maxStep);
-                    currentBrPower = slewTowards(currentBrPower, targetBr, maxStep);
-
-                    frontleft.setPower(currentFlPower);
-                    backleft.setPower(currentBlPower);
-                    frontright.setPower(currentFrPower);
-                    backright.setPower(currentBrPower);
-                }
-
-                // --- INTAKE ("intake": A = in) ---
-                double intakePower = gamepad1.a ? 1.0 : 0.0;
-                intake.setPower(intakePower);
-                telemetry.addData("Intake Power", "%.2f", intakePower);
-
-                // --- TRANSFER ("transfer": A = feed) ---
-                double transferPower = gamepad1.a ? clamp(feedSpeed, -1.0, 1.0) : 0.0;
-                transfer.setPower(transferPower);
-
-                // --- TURRET ---
-                boolean rightHeld = gamepad1.right_trigger > 0.15 || gamepad1.dpad_right;
-                boolean leftHeld  = gamepad1.left_trigger > 0.15 || gamepad1.dpad_left;
-                if (rightHeld && !leftHeld) {
-                    turretPower = 1.0;
-                } else if (leftHeld && !rightHeld) {
-                    turretPower = -1.0;
-                }
-                turret.setPower(turretPower);
-            }
-
-            telemetry.addData("Gamepad 1 Connected", gamepad1 != null);
-            telemetry.addData("Heading (Deg)", "%.1f", imu.getRobotYawPitchRollAngles().getYaw(AngleUnit.DEGREES));
-            telemetry.addData("Turret Power", "%.2f", turretPower);
-            telemetry.addData("FL Encoder", frontleft.getCurrentPosition());
-            telemetry.addData("FR Encoder", frontright.getCurrentPosition());
-            telemetry.update();
+            updateDrive(MAX_ACCEL_PER_SEC * dt);
+            updateFlywheel(dt);
+            updateIntakeAndTransfer();
+            updateTelemetry();
         }
 
         stopAllMotors();
     }
 
-    private void mecanumDrive(double forward, double strafe, double rotate, double maxStep) {
-        double targetFl = forward + strafe + rotate;
-        double targetFr = forward - strafe - rotate;
-        double targetBl = forward - strafe + rotate;
-        double targetBr = forward + strafe - rotate;
+    // =====================================================================
+    //  CONTROLS
+    // =====================================================================
 
-        double max = Math.max(Math.abs(targetFl), Math.abs(targetFr));
-        max = Math.max(max, Math.abs(targetBl));
-        max = Math.max(max, Math.abs(targetBr));
+    /** Mecanum drive: left stick = forward/strafe, right stick X = rotate. */
+    private void updateDrive(double maxStep) {
+        double forward = deadzone(-gamepad1.left_stick_y) * DRIVE_SPEED;
+        double strafe  = deadzone(gamepad1.left_stick_x)  * DRIVE_SPEED;
+        double rotate  = deadzone(gamepad1.right_stick_x) * ROTATE_SPEED;
 
+        double fl = forward + strafe + rotate;
+        double fr = forward - strafe - rotate;
+        double bl = forward - strafe + rotate;
+        double br = forward + strafe - rotate;
+
+        // Scale all wheels together if any would exceed full power
+        double max = Math.max(Math.max(Math.abs(fl), Math.abs(fr)),
+                Math.max(Math.abs(bl), Math.abs(br)));
         if (max > 1.0) {
-            targetFl /= max;
-            targetFr /= max;
-            targetBl /= max;
-            targetBr /= max;
+            fl /= max;
+            fr /= max;
+            bl /= max;
+            br /= max;
         }
 
-        currentFlPower = slewTowards(currentFlPower, clamp(targetFl, -1.0, 1.0), maxStep);
-        currentFrPower = slewTowards(currentFrPower, clamp(targetFr, -1.0, 1.0), maxStep);
-        currentBlPower = slewTowards(currentBlPower, clamp(targetBl, -1.0, 1.0), maxStep);
-        currentBrPower = slewTowards(currentBrPower, clamp(targetBr, -1.0, 1.0), maxStep);
+        flPower = slewTowards(flPower, fl, maxStep);
+        frPower = slewTowards(frPower, fr, maxStep);
+        blPower = slewTowards(blPower, bl, maxStep);
+        brPower = slewTowards(brPower, br, maxStep);
 
-        frontleft.setPower(currentFlPower);
-        frontright.setPower(currentFrPower);
-        backleft.setPower(currentBlPower);
-        backright.setPower(currentBrPower);
+        frontleft.setPower(flPower);
+        frontright.setPower(frPower);
+        backleft.setPower(blPower);
+        backright.setPower(brPower);
     }
 
-    private double scaledDeadzone(double v) {
-        if (Math.abs(v) < DEADZONE) return 0.0;
-        return Math.signum(v) * ((Math.abs(v) - DEADZONE) / (1.0 - DEADZONE));
+    /**
+     * Right trigger sets the flywheel speed (0 to FLYWHEEL_MAX_RPM).
+     * The target is ramped so the flywheel accelerates smoothly instead of
+     * slamming to full speed, which is what causes overshoot.
+     */
+    private void updateFlywheel(double dt) {
+        double trigger = gamepad1.right_trigger;
+        if (trigger < FLYWHEEL_TRIGGER_DEADZONE) trigger = 0.0;
+
+        double desiredRpm = trigger * FLYWHEEL_MAX_RPM;
+
+        // Ramp the target toward the desired value
+        double rate = (desiredRpm > flywheelTargetRpm) ? FLYWHEEL_ACCEL_RPM_PER_SEC
+                : FLYWHEEL_DECEL_RPM_PER_SEC;
+        flywheelTargetRpm = slewTowards(flywheelTargetRpm, desiredRpm, rate * dt);
+
+        if (FLYWHEEL_USE_ENCODER) {
+            flywheel.setVelocity(rpmToTicksPerSec(flywheelTargetRpm));
+        } else {
+            flywheel.setPower(flywheelTargetRpm / FLYWHEEL_MAX_RPM);
+        }
     }
 
-    private double clamp(double value, double min, double max) {
-        return Math.max(min, Math.min(max, value));
+    /** A/Y = intake in/reverse, B/X = transfer feed/reverse. */
+    private void updateIntakeAndTransfer() {
+        intake.setPower(buttonPower(gamepad1.a, gamepad1.y, INTAKE_POWER));
+        transfer.setPower(buttonPower(gamepad1.b, gamepad1.x, TRANSFER_POWER));
+    }
+
+    private void updateTelemetry() {
+        double actualRpm = FLYWHEEL_USE_ENCODER ? ticksPerSecToRpm(flywheel.getVelocity()) : 0.0;
+        double desiredRpm = gamepad1.right_trigger * FLYWHEEL_MAX_RPM;
+        boolean ready = desiredRpm > 1.0
+                && Math.abs(actualRpm - desiredRpm) <= desiredRpm * FLYWHEEL_READY_TOLERANCE;
+
+        telemetry.addData("Flywheel Target RPM", "%.0f", flywheelTargetRpm);
+        telemetry.addData("Flywheel Actual RPM", "%.0f", actualRpm);
+        telemetry.addData("Flywheel Ready", ready);
+        telemetry.addData("Drive FL/FR", "%.2f / %.2f", flPower, frPower);
+        telemetry.addData("Drive BL/BR", "%.2f / %.2f", blPower, brPower);
+        telemetry.update();
+    }
+
+    // =====================================================================
+    //  SETUP
+    // =====================================================================
+
+    private void initHardware() {
+        frontleft  = hardwareMap.get(DcMotor.class, "frontleft");
+        frontright = hardwareMap.get(DcMotor.class, "frontright");
+        backleft   = hardwareMap.get(DcMotor.class, "backleft");
+        backright  = hardwareMap.get(DcMotor.class, "backright");
+        intake     = hardwareMap.get(DcMotor.class, "intake");
+        transfer   = hardwareMap.get(DcMotor.class, "transfer");
+        flywheel   = hardwareMap.get(DcMotorEx.class, "turret");
+
+        frontleft.setDirection(FL_DIR);
+        backleft.setDirection(BL_DIR);
+        frontright.setDirection(FR_DIR);
+        backright.setDirection(BR_DIR);
+        intake.setDirection(INTAKE_DIR);
+        transfer.setDirection(TRANSFER_DIR);
+        flywheel.setDirection(FLYWHEEL_DIR);
+
+        // Drive, intake, transfer: plain power control
+        DcMotor[] powerMotors = {frontleft, frontright, backleft, backright, intake, transfer};
+        for (DcMotor m : powerMotors) {
+            m.setMode(DcMotor.RunMode.STOP_AND_RESET_ENCODER);
+            m.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+            m.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+            m.setPower(0.0);
+        }
+
+        // Flywheel: closed-loop velocity control
+        flywheel.setMode(DcMotor.RunMode.STOP_AND_RESET_ENCODER);
+        if (FLYWHEEL_USE_ENCODER) {
+            flywheel.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
+            flywheel.setVelocityPIDFCoefficients(FLYWHEEL_KP, FLYWHEEL_KI, FLYWHEEL_KD, FLYWHEEL_KF);
+        } else {
+            flywheel.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+        }
+        flywheel.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.FLOAT); // coast down, easier on the motor
+        flywheel.setPower(0.0);
+    }
+
+    private void stopAllMotors() {
+        flPower = frPower = blPower = brPower = 0.0;
+        flywheelTargetRpm = 0.0;
+        frontleft.setPower(0.0);
+        frontright.setPower(0.0);
+        backleft.setPower(0.0);
+        backright.setPower(0.0);
+        intake.setPower(0.0);
+        transfer.setPower(0.0);
+        flywheel.setPower(0.0);
+    }
+
+    // =====================================================================
+    //  HELPERS
+    // =====================================================================
+
+    /** Returns +power, -power, or 0 (if both or neither button is held). */
+    private double buttonPower(boolean forwardButton, boolean reverseButton, double power) {
+        if (forwardButton && !reverseButton) return power;
+        if (reverseButton && !forwardButton) return -power;
+        return 0.0;
+    }
+
+    private double rpmToTicksPerSec(double rpm) {
+        return rpm / 60.0 * FLYWHEEL_TICKS_PER_REV;
+    }
+
+    private double ticksPerSecToRpm(double ticksPerSec) {
+        return ticksPerSec / FLYWHEEL_TICKS_PER_REV * 60.0;
+    }
+
+    private double deadzone(double v) {
+        if (Math.abs(v) < STICK_DEADZONE) return 0.0;
+        return Math.signum(v) * ((Math.abs(v) - STICK_DEADZONE) / (1.0 - STICK_DEADZONE));
     }
 
     private double slewTowards(double current, double target, double maxStep) {
         double diff = target - current;
-        if (Math.abs(diff) <= maxStep) {
-            return target;
-        }
+        if (Math.abs(diff) <= maxStep) return target;
         return current + Math.signum(diff) * maxStep;
-    }
-
-    private void resetSlewState() {
-        currentFlPower = 0.0;
-        currentBlPower = 0.0;
-        currentFrPower = 0.0;
-        currentBrPower = 0.0;
-    }
-
-    private void stopAllMotors() {
-        resetSlewState();
-        frontleft.setPower(0.0);
-        backleft.setPower(0.0);
-        frontright.setPower(0.0);
-        backright.setPower(0.0);
-        intake.setPower(0.0);
-        transfer.setPower(0.0);
-        turret.setPower(0.0);
-    }
-
-    private void encoderNudge(double speed, double inches) {
-        int deltaTicks = (int) Math.round(inches * TICKS_PER_INCH);
-
-        setMotorMode(DcMotor.RunMode.RUN_TO_POSITION);
-
-        frontleft.setTargetPosition(frontleft.getCurrentPosition() + deltaTicks);
-        frontright.setTargetPosition(frontright.getCurrentPosition() + deltaTicks);
-        backleft.setTargetPosition(backleft.getCurrentPosition() + deltaTicks);
-        backright.setTargetPosition(backright.getCurrentPosition() + deltaTicks);
-
-        double absSpeed = clamp(Math.abs(speed), 0.05, 1.0);
-        frontleft.setPower(absSpeed);
-        frontright.setPower(absSpeed);
-        backleft.setPower(absSpeed);
-        backright.setPower(absSpeed);
-
-        while (opModeIsActive()
-                && (frontleft.isBusy() || frontright.isBusy() || backleft.isBusy() || backright.isBusy())) {
-            if (gamepad1 != null && (Math.abs(gamepad1.left_stick_y) > 0.15 || Math.abs(gamepad1.left_stick_x) > 0.15)) {
-                break;
-            }
-            telemetry.addData("Nudge", "In progress...");
-            telemetry.update();
-            idle();
-        }
-
-        frontleft.setPower(0.0);
-        frontright.setPower(0.0);
-        backleft.setPower(0.0);
-        backright.setPower(0.0);
-        setMotorMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
-        resetSlewState();
-    }
-
-    private void setMotorMode(DcMotor.RunMode mode) {
-        frontleft.setMode(mode);
-        frontright.setMode(mode);
-        backleft.setMode(mode);
-        backright.setMode(mode);
-    }
-
-    private void setMotorZeroPowerBehavior(DcMotor.ZeroPowerBehavior behavior) {
-        frontleft.setZeroPowerBehavior(behavior);
-        frontright.setZeroPowerBehavior(behavior);
-        backleft.setZeroPowerBehavior(behavior);
-        backright.setZeroPowerBehavior(behavior);
     }
 }
