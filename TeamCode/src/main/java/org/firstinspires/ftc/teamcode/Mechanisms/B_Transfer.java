@@ -9,6 +9,7 @@ public class B_Transfer {
     private final DcMotor transferMotor;
     private double currentPower = 0.0;
 
+    
     public B_Transfer(HardwareMap hardwareMap, String transferMotorName) {
         transferMotor = hardwareMap.get(DcMotor.class, transferMotorName);
         transferMotor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
