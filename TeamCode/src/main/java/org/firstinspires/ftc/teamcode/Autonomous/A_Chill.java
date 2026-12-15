@@ -383,4 +383,4 @@ public class A_Chill extends LinearOpMode {
     private double clamp(double value, double min, double max) {
         return Math.max(min, Math.min(max, value));
     }
-} 
+}
