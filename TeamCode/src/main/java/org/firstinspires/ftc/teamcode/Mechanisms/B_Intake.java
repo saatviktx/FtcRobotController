@@ -13,6 +13,7 @@ public class B_Intake {
     //private static final double intakeSpeed = 0.8 we need a faster intake speed, transfer speed is amazing...
             ;
 
+
     public void init(HardwareMap hardwareMap) {
         intake = hardwareMap.get(DcMotor.class, "intake");
         intake.setPower(0.0);
