@@ -9,6 +9,7 @@ public class Turret {
     public static final double DEFAULT_SHOOT_SPEED = 0.7;
     public static final double DEFAULT_TRIGGER_THRESHOLD = 0.15;
 
+    
     private final DcMotorEx turret;
     private double currentPower = 0.0;
 
