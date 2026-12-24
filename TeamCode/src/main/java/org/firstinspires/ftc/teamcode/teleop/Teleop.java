@@ -2,9 +2,11 @@ package org.firstinspires.ftc.teamcode.teleop;
 
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 
-public class Field_Mecanum extends OpMode {
+import org.firstinspires.ftc.teamcode.mechanism.Mecanum;
 
-    FOT_Move drive = new FOT_Move();
+public class Teleop extends OpMode {
+
+    Mecanum drive = new Mecanum();
     double forward, strafe, rotate;
 
     @Override
@@ -14,9 +16,9 @@ public class Field_Mecanum extends OpMode {
 
     @Override
     public void loop() {
-        forward = gamepad1.left_stick_y;
+        forward = -gamepad1.left_stick_y;
         strafe = gamepad1.left_stick_x;
-        rotate = gamepad1.right_stick_y; //EDIT CONTROLS LATER!
+        rotate = gamepad1.right_stick_x; //EDIT CONTROLS LATER!
 
         drive.driveField(forward, strafe, rotate);
     }
