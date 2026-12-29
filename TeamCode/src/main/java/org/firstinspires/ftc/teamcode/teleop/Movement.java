@@ -3,17 +3,26 @@ package org.firstinspires.ftc.teamcode.teleop;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 
+import org.firstinspires.ftc.robotcore.external.Telemetry;
+import org.firstinspires.ftc.teamcode.mechanism.Intake;
+import org.firstinspires.ftc.teamcode.mechanism.Transfer;
+import org.firstinspires.ftc.teamcode.mechanism.Mecanum;
+
 @TeleOp
 public class Movement extends OpMode {
 
+    Mecanum mecanum = new Mecanum();
+    Intake intake = new Intake();
 
-    public enum Intake {
+    Transfer transfer = new Transfer();
+
+    public enum Intaking {
         IDLE,
-        INTAKE,
-        REVERSE_INTAKE
+        INTAKING,
+        REVERSE_INTAKING
     }
 
-    public enum Transfer {
+    public enum Transfering {
         IDLE,
         TRANSFER,
         REVERSE_TRANSFER
@@ -25,53 +34,102 @@ public class Movement extends OpMode {
         REVERSE_TURRET
     }
 
-    Intake state = Intake.IDLE;
-    Transfer mode = Transfer.IDLE;
+    Intaking state = Intaking.IDLE;
+    Transfering mode = Transfering.IDLE;
     Flywheel flywheel = Flywheel.IDLE;
 
 
     @Override
     public void init() {
 
+        mecanum.init(hardwareMap);
+        intake.getIntake(hardwareMap);
+        transfer.getTransfer(hardwareMap);
+
     }
 
     @Override
     public void loop() {
+
+        //DRIVING METHOD
+        double forward = -gamepad1.left_stick_y;
+        double strafe = gamepad1.left_stick_x;
+        double rotate = gamepad1.right_stick_x;
+
+        if (Math.abs(forward) < 0.1) {
+            forward = 0.0;
+        }
+
+        if (Math.abs(strafe) < 0.1) {
+            strafe = 0.0;
+        }
+
+        if (Math.abs(rotate) < 0.1) {
+            rotate = 0.0;
+        } //DEADZONES NEED TO BE CLEANED UP NOT URGENT!!!
+
+        mecanum.drive(forward, strafe, rotate);
+
+
+        //intaking CONTROLS
+
+        if (gamepad1.a) {
+            state = Intaking.INTAKING;
+        } else if (gamepad1.y) {
+            state = Intaking.REVERSE_INTAKING;
+        } else {
+            state = Intaking.IDLE;
+        }
+
+        //TRANSFER CONTROLS
+
+        if (gamepad1.b) {
+            mode = Transfering.TRANSFER;
+        } else if (gamepad1.x) {
+            mode = Transfering.REVERSE_TRANSFER;
+        } else {
+            mode = Transfering.IDLE;
+        }
+
+        //FLYWHEEL CONTROLS
+
+        if (gamepad1.right_trigger > 0.5) {
+            flywheel = Flywheel.TURRET;
+        }
+
+        else if (gamepad1.right_trigger < 0.5 && gamepad1.right_trigger > 0.1) {
+            flywheel = Flywheel.REVERSE_TURRET;
+        }
+
+        else {
+            flywheel = Flywheel.IDLE;
+        }
+
         switch (state) {
             case IDLE:
-                //set intake motor power to 0!
+                intake.idleIntake(telemetry);
                 break;
 
-            case INTAKE:
-                if (gamepad1.a) {
-                    //set the constant max speed from an intake class
-                    telemetry.addData("Intake Power","intake_power_CHANGETHIS");
-                }
+            case INTAKING:
+                intake.intakeBall(telemetry);
                 break;
 
-            case REVERSE_INTAKE:
-                if (gamepad1.y) {
-                    telemetry.addData("Intake Power","revintake_power_CHANGETHIS");
-                }
+            case REVERSE_INTAKING:
+                intake.reverseIntake(telemetry);
                 break;
         }
 
         switch (mode) {
             case IDLE:
-                //set transfer motor power to 0!
+                transfer.idleTransfer(telemetry);
                 break;
 
             case TRANSFER:
-                if (gamepad1.b) {
-                    //set the constant max speed from a transfer class
-                    telemetry.addData("Transfer Power","transfer_power_CHANGETHIS");
-                }
+                transfer.transferBall(telemetry);
                 break;
 
             case REVERSE_TRANSFER:
-                if (gamepad1.x) {
-                    telemetry.addData("Transfer Power","revtransfer_power_CHANGETHIS");
-                }
+                transfer.reverseTransfer(telemetry);;
                 break;
         }
 
@@ -81,16 +139,10 @@ public class Movement extends OpMode {
                 break;
 
             case TURRET:
-                if (gamepad1.right_trigger > 0.0) {
-                    //set the constant max speed from a transfer class
-                    telemetry.addData("Turret Power","turret motor = 0.8-1.0");
-                }
+                //set the constant max speed from a transfer class
                 break;
 
             case REVERSE_TURRET:
-                if (gamepad1.right_trigger < 0.0) {
-                    telemetry.addData("Turret Power","turret motor = 0.8-1.0");
-                }
                 break;
         }
 
